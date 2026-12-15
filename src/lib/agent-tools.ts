@@ -12,8 +12,14 @@ import { searchZaloDirectory } from "./zalo-search";
 import {
   ensureZaloPersonalAutoStarted,
   listZaloPersonalAccounts,
+  sendLocalFileViaZaloPersonal,
   sendManualZaloPersonalMessage,
 } from "./zalo-personal";
+import {
+  listConversationAttachments,
+  resolveAttachmentLocalFiles,
+  type ChatAttachmentMeta,
+} from "./attachments";
 import {
   computeNextRunDate,
   createScheduledMessage,
@@ -177,8 +183,10 @@ export function buildAgentToolPromptSection(params: {
   user: UserRecord;
   assistantId: string;
   projectId?: string;
+  conversationId?: string;
   userMessage: string;
   history: Array<{ role: string; content: string }>;
+  attachments?: ChatAttachmentMeta[];
 }): string {
   const playbook = readActionPlaybookForContext(params.user, {
     assistantId: params.assistantId,
@@ -218,6 +226,22 @@ export function buildAgentToolPromptSection(params: {
       ? "project"
       : "master";
 
+  const currentAtts = Array.isArray(params.attachments) ? params.attachments : [];
+  const convAtts =
+    currentAtts.length === 0 && params.conversationId
+      ? listConversationAttachments(params.conversationId, params.user.id).slice(0, 3)
+      : [];
+  const attNotice =
+    currentAtts.length > 0
+      ? `TỆP ĐÍNH KÈM TRONG TIN NHẮN NÀY: ${currentAtts
+          .map((a) => `${a.fileName} (${a.kind})`)
+          .join(", ")}. (Nếu anh yêu cầu gửi ảnh/file này sang Zalo -> đặt "sendAttachments": true trong tool send_zalo; TUYỆT ĐỐI KHÔNG lấy tin nhắn chữ cũ trong lịch sử để gửi thay tệp đính kèm!)`
+      : convAtts.length > 0
+      ? `Tệp đính kèm gần đây trong đoạn chat này: ${convAtts
+          .map((a) => `${a.fileName} (${a.kind})`)
+          .join(", ")}. (Nếu anh nhắc "gửi ảnh/file vừa đính kèm" -> đặt "sendAttachments": true trong send_zalo!)`
+      : "";
+
   return [
     `=== SỔ TAY DẠY BRAIN (${playbook.relPath}) ===`,
     playbook.content || "(Chưa có ghi chú dạy thêm)",
@@ -226,6 +250,7 @@ export function buildAgentToolPromptSection(params: {
     `Thời gian hiện tại (VN): ${vnTimeStr}. Zalo Cá Nhân đang nối: ${
       zaloAccounts.length > 0 ? zaloAccounts[0].displayName : "CHƯA NỐI"
     }.`,
+    attNotice,
     `Lịch gửi tự động đang bật:\n${schedSummary}`,
     contactHints.length > 0
       ? `Danh bạ Zalo liên quan (chỉ tham khảo tên chính xác — TUYỆT ĐỐI KHÔNG tự gửi vào nhóm khác nếu anh không yêu cầu):\n${contactHints
@@ -242,9 +267,9 @@ export function buildAgentToolPromptSection(params: {
     `6. Nếu anh chỉ hỏi chuyện/tư vấn bình thường (không yêu cầu hành động, không dạy quy tắc), KHÔNG cần xuất thẻ <potato_action>.`,
     "",
     `DANH SÁCH TOOL HỢP LỆ TRONG <potato_action>...</potato_action>:`,
-    `- Gửi Zalo ngay (1 hoặc nhiều người/nhóm):`,
-    `  {"tool":"send_zalo","recipients":["Tên nhóm hoặc tên gợi nhớ"],"onlyType":"group"|"person"|"any","message":"Nội dung sạch cần gửi","needsConfirmation":false}`,
-    `  (Dùng "person" khi anh nói gửi riêng/nhắn riêng; dùng "group" khi anh nói nhóm/group. Tách nhiều người thành mảng recipients: ["Anh Tuấn","Nam Trần"].)`,
+    `- Gửi Zalo ngay (1 hoặc nhiều người/nhóm — hỗ trợ cả gửi tệp/ảnh đính kèm!):`,
+    `  {"tool":"send_zalo","recipients":["Tên nhóm hoặc tên gợi nhớ"],"onlyType":"group"|"person"|"any","message":"Nội dung hoặc chú thích ảnh (có thể để trống nếu chỉ gửi ảnh)","sendAttachments":false,"needsConfirmation":false}`,
+    `  (Đặt "sendAttachments": true khi anh muốn gửi ảnh/video/file đang đính kèm hoặc vừa đính kèm trong đoạn chat! Dùng "person" khi gửi riêng; dùng "group" khi gửi nhóm.)`,
     `- Đặt lịch gửi Zalo / nhắc định kỳ:`,
     `  {"tool":"schedule_zalo","recipient":"Tên nhóm/người hoặc self","onlyType":"group"|"person"|"self","message":"Nội dung cần gửi","scheduleType":"once"|"daily"|"weekly"|"interval","timeOfDay":"06:02","daysOfWeek":[0,1,2],"intervalMinutes":0,"runAtDate":"YYYY-MM-DD"}`,
     `  (daysOfWeek dùng chuẩn JS: 0=Chủ Nhật, 1=Thứ 2, 2=Thứ 3, 3=Thứ 4, 4=Thứ 5, 5=Thứ 6, 6=Thứ 7.)`,
@@ -306,6 +331,8 @@ export async function executeAgentActionsFromReply(params: {
   user: UserRecord;
   assistantId: string;
   projectId?: string;
+  conversationId?: string;
+  attachments?: ChatAttachmentMeta[];
   pendingSaver?: AgentPendingSaver;
   simulateExternalSend?: boolean;
 }): Promise<AgentToolExecutionResult> {
@@ -431,14 +458,35 @@ export async function executeAgentActionsFromReply(params: {
         ? [action.recipient.trim()]
         : [];
       const messageText = String(action.message || "").trim();
+      const wantsAttachments =
+        Boolean(action.sendAttachments) ||
+        Boolean(params.attachments && params.attachments.length > 0);
+      let attFiles =
+        params.attachments && params.attachments.length > 0
+          ? resolveAttachmentLocalFiles(
+              params.attachments.map((a) => a.id),
+              params.user.id
+            )
+          : [];
+      if (wantsAttachments && attFiles.length === 0 && params.conversationId) {
+        const latestConvAtts = listConversationAttachments(
+          params.conversationId,
+          params.user.id
+        ).slice(0, 1);
+        attFiles = resolveAttachmentLocalFiles(
+          latestConvAtts.map((a) => a.id),
+          params.user.id
+        );
+      }
+
       const onlyTypeStr = String(action.onlyType || "any").toLowerCase();
       const onlyType: 0 | 1 | undefined =
         onlyTypeStr === "person" ? 0 : onlyTypeStr === "group" ? 1 : undefined;
       const forceConfirm = Boolean(action.needsConfirmation);
 
-      if (rawRecipients.length === 0 || !messageText) {
+      if (rawRecipients.length === 0 || (!messageText && attFiles.length === 0)) {
         receipts.push(
-          "⚠️ Thiếu tên người/nhóm nhận hoặc nội dung tin nhắn nên em chưa gửi (không tự chọn nhóm mặc định để tránh gửi nhầm)."
+          "⚠️ Thiếu tên người/nhóm nhận hoặc nội dung/tệp đính kèm nên em chưa gửi (không tự chọn nhóm mặc định để tránh gửi nhầm)."
         );
         continue;
       }
@@ -486,28 +534,59 @@ export async function executeAgentActionsFromReply(params: {
           executedTools.push("send_zalo");
           if (params.simulateExternalSend) {
             receipts.push(
-              `✅ [Mô phỏng AI Agent] Đã gửi ngay vào Zalo!\n• Từ nick: ${senderAccName}\n• Đến: ${
+              `✅ [Mô phỏng AI Agent] Đã gửi ${
+                attFiles.length > 0 ? `${attFiles.length} tệp đính kèm` : "ngay"
+              } vào Zalo!\n• Từ nick: ${senderAccName}\n• Đến: ${
                 top.threadType === 1 ? "👥 Nhóm" : "👤"
-              } ${disp}\n• Nội dung:\n${messageText}`
+              } ${disp}` +
+                (attFiles.length > 0
+                  ? `\n• Tệp đã gửi: ${attFiles.map((f) => f.fileName).join(", ")}`
+                  : "") +
+                (messageText ? `\n• Nội dung:\n${messageText}` : "")
             );
           } else {
             try {
-              const sent = await sendManualZaloPersonalMessage({
-                accountId: top.accountId,
-                threadId: top.threadId,
-                threadType: top.threadType,
-                text: messageText,
-              });
-              receipts.push(
-                `✅ **Đã gửi tin nhắn Zalo ngay lập tức!**\n• **Từ nick:** ${
-                  sent.accountName || senderAccName
-                }\n• **Đến:** ${
-                  top.threadType === 1 ? "👥 Nhóm" : "👤"
-                } ${disp}\n• **Nội dung:**\n${messageText}`
-              );
+              if (attFiles.length > 0) {
+                let accName = senderAccName;
+                for (let idx = 0; idx < attFiles.length; idx++) {
+                  const f = attFiles[idx];
+                  const sentFile = await sendLocalFileViaZaloPersonal({
+                    localPath: f.localPath,
+                    fileName: f.fileName,
+                    caption: idx === 0 ? messageText : "",
+                    accountId: top.accountId,
+                    threadId: top.threadId,
+                    threadType: top.threadType,
+                  });
+                  if (!sentFile.delivered) {
+                    throw new Error(sentFile.reason || "Không thể gửi tệp đính kèm");
+                  }
+                  if (sentFile.accountName) accName = sentFile.accountName;
+                }
+                receipts.push(
+                  `✅ **Đã gửi ${attFiles.length} tệp đính kèm vào Zalo ngay lập tức!**\n• **Từ nick:** ${accName}\n• **Đến:** ${
+                    top.threadType === 1 ? "👥 Nhóm" : "👤"
+                  } ${disp}\n• **Tệp đã gửi:** ${attFiles.map((f) => f.fileName).join(", ")}` +
+                    (messageText ? `\n• **Chú thích:**\n${messageText}` : "")
+                );
+              } else {
+                const sent = await sendManualZaloPersonalMessage({
+                  accountId: top.accountId,
+                  threadId: top.threadId,
+                  threadType: top.threadType,
+                  text: messageText,
+                });
+                receipts.push(
+                  `✅ **Đã gửi tin nhắn Zalo ngay lập tức!**\n• **Từ nick:** ${
+                    sent.accountName || senderAccName
+                  }\n• **Đến:** ${
+                    top.threadType === 1 ? "👥 Nhóm" : "👤"
+                  } ${disp}\n• **Nội dung:**\n${messageText}`
+                );
+              }
             } catch (err) {
               receipts.push(
-                `⚠️ Chưa gửi được tin nhắn Zalo tới ${disp}: ${
+                `⚠️ Chưa gửi được tới ${disp}: ${
                   err instanceof Error ? err.message : String(err)
                 }`
               );
@@ -533,6 +612,7 @@ export async function executeAgentActionsFromReply(params: {
               recipientQuery: g.query,
               messageText,
               candidates: g.candidates.slice(0, 4),
+              attachmentIds: attFiles.map((f) => f.id),
             },
             summaryText,
           });
@@ -572,12 +652,27 @@ export async function executeAgentActionsFromReply(params: {
             sentLines.push(`• ${fmtTarget(t)}`);
           } else {
             try {
-              await sendManualZaloPersonalMessage({
-                accountId: t.accountId,
-                threadId: t.threadId,
-                threadType: t.threadType,
-                text: messageText,
-              });
+              if (attFiles.length > 0) {
+                for (let idx = 0; idx < attFiles.length; idx++) {
+                  const f = attFiles[idx];
+                  const r = await sendLocalFileViaZaloPersonal({
+                    localPath: f.localPath,
+                    fileName: f.fileName,
+                    caption: idx === 0 ? messageText : "",
+                    accountId: t.accountId,
+                    threadId: t.threadId,
+                    threadType: t.threadType,
+                  });
+                  if (!r.delivered) throw new Error(r.reason || "Không thể gửi tệp đính kèm");
+                }
+              } else {
+                await sendManualZaloPersonalMessage({
+                  accountId: t.accountId,
+                  threadId: t.threadId,
+                  threadType: t.threadType,
+                  text: messageText,
+                });
+              }
               sentLines.push(`• ${fmtTarget(t)}`);
             } catch (err) {
               errLines.push(
@@ -681,7 +776,7 @@ export async function executeAgentActionsFromReply(params: {
           : `1 lần lúc ${formatVnDateTime(nextRunAt)}`;
 
       const isSelf =
-        onlyTypeStr === "self" || /^(?:self|anh|chị|bạn|founder|bot)$/i.test(recipientRaw);
+        onlyTypeStr === "self" || /^(?:self|anh|founder|bot)$/i.test(recipientRaw);
       const receiptTarget = params.pendingSaver?.defaultBotReceipt?.() || {
         channelId: "",
         notifyChatId: "",

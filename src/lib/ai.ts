@@ -1456,8 +1456,10 @@ ${vaultContextBlock}${workingMemoryBlock}`;
         user,
         assistantId,
         projectId: assistant.projectId || undefined,
+        conversationId,
         userMessage,
         history,
+        attachments,
       });
       if (toolContract) {
         systemPrompt = `${systemPrompt}\n\n${toolContract}`;

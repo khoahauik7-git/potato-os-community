@@ -48,7 +48,16 @@ export function isImageFollowUpRequest(rawText: string): boolean {
   const text = (rawText || "").trim().toLowerCase();
   if (!text || text.length > 260) return false;
 
-  return /(đâu\s*ảnh\s*đâu|ảnh\s*đâu|hình\s*đâu|đâu\s*hình\s*đâu|không\s*thấy\s*(?:ảnh|hình)|chưa\s*thấy\s*(?:ảnh|hình)|chưa\s*hiện\s*(?:ảnh|hình)|(?:ảnh|hình)\s*(?:không|chưa)\s*hiện|không\s*có\s*(?:ảnh|hình)|trả\s*(?:lại\s*)?(?:ảnh|hình)|gửi\s*(?:lại\s*)?(?:ảnh|hình)|hiện\s*(?:ảnh|hình)\s*lên|tạo\s*lại\s*(?:ảnh|hình|đi)|vẽ\s*lại(?:\s+(?:ảnh|hình|đi|cho\s+anh))?|làm\s*lại\s*(?:ảnh|hình)|tạo\s*(?:ảnh|hình)\s*khác|đổi\s*(?:ảnh|hình)\s*khác|where\s+is\s+the\s+image|no\s+image|show\s+(?:the\s+)?image|regenerate(?:\s+image)?)/i.test(
+  // NEVER treat complaints about Zalo sending / attached files / "why did you..." as an image-generation follow-up!
+  if (
+    /(?:đính\s*kèm|lấy\s+tin\s+cũ|gửi\s+nhầm|sao\s+(?:em|e|bot)\s+lại|tại\s+sao|vào\s+nhóm|nhóm\s+|zalo|(?:anh|a|em|tôi|mình)\s+gửi\s+(?:ảnh|hình|file|tệp))/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+
+  return /(đâu\s*ảnh\s*đâu|ảnh\s*đâu|hình\s*đâu|đâu\s*hình\s*đâu|không\s*thấy\s*(?:ảnh|hình)|chưa\s*thấy\s*(?:ảnh|hình)|chưa\s*hiện\s*(?:ảnh|hình)|(?:ảnh|hình)\s*(?:không|chưa)\s*hiện|không\s*có\s*(?:ảnh|hình)|trả\s*(?:lại\s*)?(?:ảnh|hình)|gửi\s+lại\s+(?:ảnh|hình)|gửi\s+(?:ảnh|hình)\s+(?:cho\s+anh|cho\s+mình|đi|đây)|hiện\s*(?:ảnh|hình)\s*lên|tạo\s*lại\s*(?:ảnh|hình|đi)|vẽ\s*lại(?:\s+(?:ảnh|hình|đi|cho\s+anh))?|làm\s*lại\s*(?:ảnh|hình)|tạo\s*(?:ảnh|hình)\s*khác|đổi\s*(?:ảnh|hình)\s*khác|where\s+is\s+the\s+image|no\s+image|show\s+(?:the\s+)?image|regenerate(?:\s+image)?)/i.test(
     text
   );
 }
@@ -71,7 +80,7 @@ export function resolveImageGenerationIntent(
   }
 
   if (isImageFollowUpRequest(current) && history.length > 0) {
-    const recent = history.slice(-10);
+    const recent = history.slice(-4);
     // Look backwards for the most recent user prompt that asked for an image
     for (let i = recent.length - 1; i >= 0; i--) {
       const msg = recent[i];

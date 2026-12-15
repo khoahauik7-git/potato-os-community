@@ -211,6 +211,7 @@ export async function POST(req: Request) {
       assistantId,
       text,
       history,
+      attachments: currentAttachments,
       simulateExternalSend: Boolean(
         (body as { simulateExternalSend?: boolean }).simulateExternalSend
       ),
@@ -268,6 +269,8 @@ export async function POST(req: Request) {
         user,
         assistantId,
         projectId: asstDefForTools.projectId || undefined,
+        conversationId: convId,
+        attachments: currentAttachments,
         pendingSaver: createWebPendingSaver(convId, user.id),
         simulateExternalSend: Boolean(
           (body as { simulateExternalSend?: boolean }).simulateExternalSend

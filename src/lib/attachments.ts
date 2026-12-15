@@ -222,6 +222,52 @@ export function getAttachmentDiskPath(storedName: string): string {
   return path.join(ATTACHMENTS_DIR, path.basename(storedName));
 }
 
+export interface ResolvedAttachmentFile {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  kind: AttachmentKind;
+  sizeBytes: number;
+  localPath: string;
+}
+
+export function resolveAttachmentLocalFiles(
+  ids: string[],
+  userId?: string
+): ResolvedAttachmentFile[] {
+  const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+  if (cleanIds.length === 0) return [];
+  const db = getDb();
+  const placeholders = cleanIds.map(() => "?").join(", ");
+  const rows = userId
+    ? (db
+        .prepare(
+          `SELECT * FROM chat_attachments WHERE id IN (${placeholders}) AND user_id = ?`
+        )
+        .all(...cleanIds, userId) as unknown as RawAttachmentRow[])
+    : (db
+        .prepare(`SELECT * FROM chat_attachments WHERE id IN (${placeholders})`)
+        .all(...cleanIds) as unknown as RawAttachmentRow[]);
+
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const out: ResolvedAttachmentFile[] = [];
+  for (const id of cleanIds) {
+    const raw = byId.get(id);
+    if (!raw) continue;
+    const localPath = getAttachmentDiskPath(raw.stored_name);
+    if (!fs.existsSync(localPath)) continue;
+    out.push({
+      id: raw.id,
+      fileName: raw.file_name,
+      mimeType: raw.mime_type,
+      kind: (raw.kind as AttachmentKind) || "other",
+      sizeBytes: Number(raw.size_bytes || 0),
+      localPath,
+    });
+  }
+  return out;
+}
+
 export function listAttachmentsByIds(
   ids: string[],
   userId?: string
