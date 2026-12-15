@@ -1,0 +1,290 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #faf8f5;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3efe9;
+  --ink-primary: #1c1917;
+  --ink-secondary: #57534e;
+  --ink-muted: #78716c;
+  --border-soft: #e7e2da;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --potato-accent: #b45309;
+  --potato-surface: #faf8f5;
+  --potato-panel: #f5f1eb;
+  --potato-tray: #e4ddd2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle warm scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d6cfc5;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a8a29e;
+}
+
+/* Global theme canvas & panel mapping */
+[data-potato-root] .bg-\[\#FAF8F5\] {
+  background-color: var(--potato-surface);
+}
+
+[data-potato-root] .bg-\[\#F5F1EB\] {
+  background-color: var(--potato-panel);
+}
+
+/* When a global wallpaper is active, let the wallpaper shine softly through the main canvas */
+[data-potato-root][data-potato-has-wallpaper="true"] main .bg-\[\#FAF8F5\] {
+  background-color: color-mix(in srgb, var(--potato-surface) 76%, transparent);
+}
+
+[data-potato-root][data-potato-has-wallpaper="true"] main .bg-\[\#F5F1EB\] {
+  background-color: color-mix(in srgb, var(--potato-panel) 84%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+/* Global Dark Theme (Midnight Dark) */
+[data-potato-root][data-potato-dark="true"] {
+  color: #f3f4f6;
+}
+
+[data-potato-root][data-potato-dark="true"] main .bg-white {
+  background-color: #1c1f26 !important;
+  color: #f3f4f6;
+}
+
+[data-potato-root][data-potato-dark="true"] main .bg-\[\#F3EFE9\] {
+  background-color: #262a34 !important;
+  color: #e5e7eb;
+}
+
+[data-potato-root][data-potato-dark="true"] main .border-\[\#E7E2DA\],
+[data-potato-root][data-potato-dark="true"] main .border-\[\#DDD6CC\],
+[data-potato-root][data-potato-dark="true"] main .border-\[\#EFECE6\] {
+  border-color: #2f3440 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] main .text-stone-900,
+[data-potato-root][data-potato-dark="true"] main .text-stone-800 {
+  color: #f3f4f6 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] main .text-stone-700,
+[data-potato-root][data-potato-dark="true"] main .text-stone-600 {
+  color: #cbd5e1 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] main .text-stone-500,
+[data-potato-root][data-potato-dark="true"] main .text-stone-400 {
+  color: #94a3b8 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] main input,
+[data-potato-root][data-potato-dark="true"] main textarea,
+[data-potato-root][data-potato-dark="true"] main select {
+  background-color: #16181e;
+  color: #f3f4f6;
+  border-color: #323846;
+}
+
+/* Keep AI Wallpaper Studio crisp and readable in BOTH Global Dark Mode and Per-Pane Dark Mode */
+[data-potato-root][data-potato-dark="true"] [data-ai-studio="true"],
+[data-pane-dark="true"] [data-ai-studio="true"] {
+  background-color: #231f19 !important;
+  border-color: rgba(217, 119, 6, 0.45) !important;
+  color: #f5f5f4 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-ai-studio="true"] .ai-studio-desc,
+[data-pane-dark="true"] [data-ai-studio="true"] .ai-studio-desc {
+  color: #e7e5e4 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-ai-studio="true"] strong,
+[data-pane-dark="true"] [data-ai-studio="true"] strong {
+  color: #ffffff !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-ai-studio="true"] .text-amber-950,
+[data-potato-root][data-potato-dark="true"] [data-ai-studio="true"] .text-amber-900,
+[data-pane-dark="true"] [data-ai-studio="true"] .text-amber-950,
+[data-pane-dark="true"] [data-ai-studio="true"] .text-amber-900 {
+  color: #fde68a !important;
+}
+
+/* Per-pane Dark Theme support (independent of global theme!) */
+[data-pane-dark="true"] {
+  color: #f3f4f6;
+}
+
+[data-pane-dark="true"] .pane-header-surface,
+[data-pane-dark="true"] .pane-composer-surface {
+  background-color: rgba(24, 27, 34, 0.92) !important;
+  border-color: #2f3440 !important;
+  color: #f3f4f6;
+}
+
+[data-pane-dark="true"] .pane-assistant-bubble {
+  background-color: rgba(30, 34, 43, 0.92) !important;
+  border-color: #343a47 !important;
+  color: #f3f4f6 !important;
+}
+
+[data-pane-dark="true"] .pane-input-box {
+  background-color: rgba(20, 22, 28, 0.95) !important;
+  border-color: #343a47 !important;
+}
+
+[data-pane-dark="true"] .pane-input-box textarea {
+  color: #f3f4f6 !important;
+}
+
+[data-pane-dark="true"] .pane-starter-card {
+  background-color: rgba(30, 34, 43, 0.88) !important;
+  border-color: #343a47 !important;
+  color: #e5e7eb !important;
+}
+
+[data-pane-dark="true"] .pane-title-text {
+  color: #f9fafb !important;
+}
+
+[data-pane-dark="true"] .pane-muted-text {
+  color: #94a3b8 !important;
+}
+
+[data-pane-dark="true"] .briefing-nav-btn,
+[data-potato-dark="true"] .briefing-nav-btn {
+  background-color: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #f3f4f6 !important;
+}
+
+[data-pane-dark="true"] .briefing-nav-btn:hover,
+[data-potato-dark="true"] .briefing-nav-btn:hover {
+  background-color: rgba(245, 158, 11, 0.25) !important;
+  border-color: rgba(245, 158, 11, 0.5) !important;
+  color: #fde68a !important;
+}
+
+[data-pane-dark="true"] .briefing-insight-text,
+[data-potato-dark="true"] .briefing-insight-text {
+  color: #fbbf24 !important;
+}
+
+/* Crisp, cohesive Dark Mode styling for root-level Modals (WebsiteConnectorModal, ProjectModal, etc.) */
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] {
+  background-color: #181b22 !important;
+  border-color: #2f3542 !important;
+  color: #f3f4f6 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-white {
+  background-color: #20242e !important;
+  color: #f3f4f6 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-\[\#FAF8F5\] {
+  background-color: #1c2029 !important;
+  color: #f3f4f6 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-\[\#F5F1EB\] {
+  background-color: #252a36 !important;
+  color: #f3f4f6 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .border-\[\#E7E2DA\],
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .border-\[\#DDD6CC\],
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .border-\[\#EFECE6\] {
+  border-color: #323846 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-stone-900,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-stone-800 {
+  color: #f8fafc !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-stone-700,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-stone-600 {
+  color: #d1d5db !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-stone-500,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-stone-400 {
+  color: #9ca3af !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-amber-800,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-amber-900,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-amber-950 {
+  color: #fbbf24 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .text-emerald-800 {
+  color: #34d399 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+  color: #a7f3d0 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-amber-100 {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+  color: #fde68a !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.18) !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+  color: #6ee7b7 !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-rose-100 {
+  background-color: rgba(244, 63, 94, 0.18) !important;
+  color: #fda4af !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] .bg-sky-100 {
+  background-color: rgba(14, 165, 233, 0.18) !important;
+  color: #7dd3fc !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] input[type="text"],
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] textarea,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] select {
+  background-color: #111318 !important;
+  border-color: #374151 !important;
+  color: #f8fafc !important;
+}
+
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] input::placeholder,
+[data-potato-root][data-potato-dark="true"] [data-modal-surface="true"] textarea::placeholder {
+  color: #6b7280 !important;
+}

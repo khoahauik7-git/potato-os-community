@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+tools/*/node_modules/
+
+# Next.js build output
+.next/
+out/
+tsconfig.tsbuildinfo
+
+# Local user data, database, secrets, uploads, backups & personal Second Brain vault
+# (Tracked clean starter docs live in starter-vault/ and auto-copy to vault/ on first run
+# so git pull / Auto-Update NEVER conflicts with or overwrites user data!)
+data/
+vault/
+backups/
+.env
+.env.*
+!.env.example
+
+# Browser profiles & session cookies
+.muse-profile*
+tools/*/.muse-profile*
+muse-state/
+*.log
+.DS_Store
+Thumbs.db

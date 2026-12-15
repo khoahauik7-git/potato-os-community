@@ -1,0 +1,9 @@
+{
+  "name": "Potato OS",
+  "version": "1.0.0",
+  "channel": "public",
+  "branch": "main",
+  "repoUrl": "",
+  "releasedAt": "2026-12-15",
+  "releaseNotes": "Phiên bản Public v1.0.0: Khung 3 tầng Não Tổng – Từng Dự án – Chat Tự Do, đa model AI 0đ API (Codex / Antigravity / Claude / Muse), AI Tool-Calling tự dạy Brain bằng tiếng Việt, Bot Zalo/Telegram/Zalo Cá nhân, Skills tự học & Tự động cập nhật 1 chạm."
+}
