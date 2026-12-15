@@ -27,12 +27,12 @@ export function isImageGenerationRequest(rawText: string): boolean {
     return false;
   }
 
-  // Vietnamese direct image generation patterns (Unicode-safe boundaries)
+  // Vietnamese direct image generation patterns (Unicode-safe boundaries; also tolerates natural/typo forms like "tạo cho ảnh...", "tạo cho a ảnh...", "tạo cho mình ảnh...")
   const viPattern =
-    /(?:^|[\s,.!?])(tạo|vẽ|làm|sinh|thiết\s*kế|render|dựng|xuất)(?:\s+(?:cho\s+anh|giúp\s+anh|cho\s+em|giùm\s+anh|giúp|giùm|ra|ngay|thử|lại|thêm|một|1|vài|bức|tấm|cái|chiếc)){0,5}\s+(?:ảnh|hình\s*ảnh|bức\s*ảnh|tấm\s*ảnh|bức\s*hình|tấm\s*hình|hình\s*vẽ|hình\s*minh\s*họa|hình\s*nền|poster|banner|logo|illustration|artwork|tranh)(?=$|[\s,.!?;:)"'…])/i;
+    /(?:^|[\s,.!?])(tạo|vẽ|làm|sinh|thiết\s*kế|render|dựng|xuất)(?:\s+(?:cho\s+anh|cho\s+a|cho\s+chị|cho\s+em|cho\s+mình|cho\s+tôi|cho|giúp\s+anh|giúp\s+a|giùm\s+anh|giùm\s+a|hộ\s+anh|hộ\s+a|giúp|giùm|hộ|ra|ngay|luôn|thử|lại|thêm|một|1|vài|bức|tấm|cái|chiếc)){0,6}\s+(?:ảnh|hình\s*ảnh|bức\s*ảnh|tấm\s*ảnh|bức\s*hình|tấm\s*hình|hình\s*vẽ|hình\s*minh\s*họa|hình\s*nền|poster|banner|logo|illustration|artwork|tranh)(?=$|[\s,.!?;:)"'…])/i;
 
   const viDrawDirect =
-    /^(?:hãy\s+)?vẽ(?:\s+(?:cho\s+anh|giúp\s+anh|cho\s+em|giùm|lại))?\s+(?:một|1|chiếc|con|cảnh|khung\s*cảnh|quán|phòng|xe|người|biển|hồ|nhà)/i;
+    /^(?:hãy\s+)?vẽ(?:\s+(?:cho\s+anh|cho\s+a|cho\s+chị|cho\s+em|cho\s+mình|cho\s+tôi|cho|giúp\s+anh|giùm|lại))?\s+(?:một|1|chiếc|con|cảnh|khung\s*cảnh|quán|phòng|xe|người|biển|hồ|nhà)/i;
 
   // English image generation patterns
   const enPattern =
