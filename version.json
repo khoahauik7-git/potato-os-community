@@ -1,9 +1,9 @@
 {
   "name": "Potato OS",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "channel": "public",
   "branch": "main",
   "repoUrl": "https://github.com/khoahauik7-git/potato-os-community.git",
   "releasedAt": "2026-12-15",
-  "releaseNotes": "v1.0.1: Hỗ trợ gửi trực tiếp ảnh/video/tệp đính kèm từ Web Chat sang Zalo (nhóm & cá nhân) kèm chú thích; sửa lỗi nhận nhầm câu nhắc sửa sai thành vẽ ảnh ChatGPT."
+  "releaseNotes": "v1.0.2: Khắc phục triệt để độ tương phản Giao diện Tối (Dark Mode) trên toàn bộ các trang (Skills, Second Brain, Công việc, Bot Zalo/Tele, Cài đặt, Modal)."
 }
