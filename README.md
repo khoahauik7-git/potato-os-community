@@ -31,7 +31,7 @@
 Mở **PowerShell** hoặc **Command Prompt** ở thư mục bạn muốn đặt Potato OS và chạy:
 
 ```bash
-git clone <URL_KHO_GITHUB_CUA_BAN> potato-os
+git clone https://github.com/khoahauik7-git/potato-os-community.git potato-os
 cd potato-os
 ```
 
