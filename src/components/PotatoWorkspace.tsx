@@ -18,7 +18,6 @@ import {
   Bot,
   ClipboardList,
   Puzzle,
-  MessagesSquare,
 } from "lucide-react";
 import { BU_MAP } from "@/lib/constants";
 import type { UserRecord } from "@/lib/db";
@@ -34,7 +33,6 @@ import {
 } from "@/lib/theme";
 import { formatResetCountdown, formatTokens } from "./QuotaPill";
 import ChatView from "./ChatView";
-import ZaloChatView from "./ZaloChatView";
 import VaultView from "./VaultView";
 import DraftsView from "./DraftsView";
 import TeamView from "./TeamView";
@@ -46,7 +44,7 @@ import ProjectModal from "./ProjectModal";
 import ThemeDrawer from "./ThemeDrawer";
 import WebsiteConnectorModal from "./WebsiteConnectorModal";
 
-export type TabKey = "chat" | "zalo" | "vault" | "skills" | "drafts" | "tasks" | "bots" | "team" | "settings";
+export type TabKey = "chat" | "vault" | "skills" | "drafts" | "tasks" | "bots" | "team" | "settings";
 
 export default function PotatoWorkspace({
   initialUser,
@@ -270,7 +268,6 @@ export default function PotatoWorkspace({
     badge?: number;
   }[] = [
     { key: "chat", label: "Chat AI", icon: MessageSquare },
-    { key: "zalo", label: "Zalo Chat", icon: MessagesSquare },
     { key: "vault", label: "Second Brain", icon: BookOpen },
     {
       key: "skills",
@@ -863,6 +860,7 @@ export default function PotatoWorkspace({
               onOpenSettings={() =>
                 initialUser.role === "admin" && setActiveTab("settings")
               }
+              onOpenBotsSetup={() => setActiveTab("bots")}
               onOpenNewProject={() => setProjectModalState({ mode: "create" })}
               onEditProject={(proj) =>
                 setProjectModalState({ mode: "edit", project: proj })
@@ -874,13 +872,6 @@ export default function PotatoWorkspace({
               }}
               onOpenCitation={handleOpenCitation}
               onDraftSubmitted={refreshStatus}
-            />
-          </div>
-          {/* Keep ZaloChatView mounted so live Zalo conversation & scroll state stay instant across tab switches */}
-          <div className={activeTab === "zalo" ? "h-full w-full" : "hidden"}>
-            <ZaloChatView
-              isActive={activeTab === "zalo"}
-              onOpenBotsSetup={() => setActiveTab("bots")}
             />
           </div>
           {activeTab === "vault" && (

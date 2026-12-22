@@ -17,6 +17,7 @@ import {
   Search,
   RefreshCw,
   MoveHorizontal,
+  MessagesSquare,
 } from "lucide-react";
 import { ASSISTANTS, BUSINESS_UNITS, DEFAULT_MODELS } from "@/lib/constants";
 import type { PickerProviderTab } from "@/lib/ai";
@@ -33,6 +34,7 @@ import {
 import type { WorkingMemoryItem } from "@/lib/working-memory";
 import type { ChatAttachmentMeta } from "@/lib/attachments";
 import ChatPane, { type ChatMessage, type PaneState } from "./ChatPane";
+import ZaloChatView from "./ZaloChatView";
 
 interface ConversationSummary {
   id: string;
@@ -117,6 +119,7 @@ export default function ChatView({
   onChangePaneAppearance,
   onOpenThemeDrawer,
   onOpenSettings,
+  onOpenBotsSetup,
   onOpenNewProject,
   onEditProject,
   onRefreshQuota,
@@ -144,6 +147,7 @@ export default function ChatView({
   onChangePaneAppearance?: (paneId: string, next: PaneAppearance) => void;
   onOpenThemeDrawer?: () => void;
   onOpenSettings?: () => void;
+  onOpenBotsSetup?: () => void;
   onOpenNewProject?: () => void;
   onEditProject?: (proj: ProjectRecord) => void;
   onRefreshQuota: (force?: boolean) => void;
@@ -163,6 +167,8 @@ export default function ChatView({
   const [pickerTabs, setPickerTabs] = useState<PickerProviderTab[]>([]);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(1);
   const [wideMode, setWideMode] = useState(true);
+  const [showZaloPane, setShowZaloPane] = useState(false);
+  const [zaloFullScreen, setZaloFullScreen] = useState(false);
   const [showHistory, setShowHistory] = useState(true);
   const [focusedPaneIdx, setFocusedPaneIdx] = useState(0);
   const [panes, setPanes] = useState<PaneState[]>(makeInitialPanes);
@@ -305,6 +311,7 @@ export default function ChatView({
         const parsed = JSON.parse(raw) as {
           layoutMode?: LayoutMode;
           wideMode?: boolean;
+          showZaloPane?: boolean;
           focusedPaneIdx?: number;
           panes?: Array<{
             paneId: string;
@@ -320,6 +327,10 @@ export default function ChatView({
         }
         if (typeof parsed.wideMode === "boolean") {
           setWideMode(parsed.wideMode);
+        }
+        if (typeof parsed.showZaloPane === "boolean") {
+          setShowZaloPane(parsed.showZaloPane);
+          if (parsed.showZaloPane) setShowHistory(false);
         }
         if (typeof parsed.focusedPaneIdx === "number") {
           setFocusedPaneIdx(Math.max(0, Math.min(2, parsed.focusedPaneIdx)));
@@ -421,6 +432,7 @@ export default function ChatView({
         JSON.stringify({
           layoutMode,
           wideMode,
+          showZaloPane,
           focusedPaneIdx,
           panes: panes.map((p) => ({
             paneId: p.paneId,
@@ -434,7 +446,7 @@ export default function ChatView({
     } catch {
       // ignore
     }
-  }, [storageKey, layoutMode, wideMode, focusedPaneIdx, panes]);
+  }, [storageKey, layoutMode, wideMode, showZaloPane, focusedPaneIdx, panes]);
 
   // Gently refresh history & settings when returning to Chat tab from Settings/Vault
   const prevActiveRef = useRef(isActive);
@@ -884,7 +896,7 @@ export default function ChatView({
               })}
             </div>
 
-            {layoutMode === 1 && (
+            {layoutMode === 1 && !showZaloPane && (
               <button
                 type="button"
                 onClick={() => setWideMode((v) => !v)}
@@ -905,6 +917,36 @@ export default function ChatView({
                 </span>
               </button>
             )}
+
+            {/* Split-screen Zalo Chat button right on the working toolbar! */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowZaloPane((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setShowHistory(false);
+                    setZaloFullScreen(false);
+                  } else {
+                    setZaloFullScreen(false);
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                showZaloPane
+                  ? "bg-[#0068FF] text-white border-[#0068FF] shadow-xs hover:bg-blue-700"
+                  : "bg-white text-stone-700 border-[#DDD6CC] hover:bg-sky-50 hover:text-sky-800 hover:border-sky-300"
+              }`}
+              title={
+                showZaloPane
+                  ? "Đang mở Zalo Chat chia màn cùng khung làm việc — bấm để ẩn"
+                  : "Mở Zalo Chat trực tiếp chia đôi màn hình cùng khung làm việc AI"
+              }
+            >
+              <MessagesSquare className="w-3.5 h-3.5" />
+              <span>Zalo Chat</span>
+            </button>
 
             {layoutMode > 1 && (
               <button
@@ -989,10 +1031,10 @@ export default function ChatView({
           </div>
         )}
 
-        {/* 1 / 2 / 3 Independent Chat Panes */}
+        {/* 1 / 2 / 3 Independent Chat Panes (+ Optional Split-Screen or Full-Screen Zalo Chat!) */}
         <div
           style={
-            layoutMode > 1
+            layoutMode > 1 || (showZaloPane && !zaloFullScreen)
               ? {
                   backgroundColor: hasGlobalWallpaper
                     ? globalIsDark
@@ -1003,14 +1045,23 @@ export default function ChatView({
               : undefined
           }
           className={`flex-1 min-h-0 overflow-hidden grid grid-rows-[minmax(0,1fr)] ${
-            layoutMode === 1
+            showZaloPane && zaloFullScreen
+              ? "grid-cols-1"
+              : showZaloPane
+              ? layoutMode === 1
+                ? "grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)] gap-2.5 p-2.5"
+                : layoutMode === 2
+                ? "grid-cols-3 gap-2.5 p-2.5"
+                : "grid-cols-4 gap-2.5 p-2.5"
+              : layoutMode === 1
               ? "grid-cols-1"
               : layoutMode === 2
               ? "grid-cols-2 gap-2.5 p-2.5"
               : "grid-cols-3 gap-2.5 p-2.5"
           }`}
         >
-          {panes.slice(0, layoutMode).map((pane, idx) => {
+          {!(showZaloPane && zaloFullScreen) &&
+            panes.slice(0, layoutMode).map((pane, idx) => {
             const matchedDyn = assistants.find(
               (a) =>
                 a.id === pane.assistantId || a.projectId === pane.assistantId
@@ -1031,7 +1082,7 @@ export default function ChatView({
             <ChatPane
               key={pane.paneId}
               paneIndex={idx}
-              isMultiPane={layoutMode > 1}
+              isMultiPane={layoutMode > 1 || showZaloPane}
               wideMode={wideMode}
               isFocused={focusedPaneIdx === idx}
               pane={pane}
@@ -1107,6 +1158,29 @@ export default function ChatView({
             />
             );
           })}
+
+          {/* Side-by-Side (or Full-Screen) Live Zalo Chat Pane! */}
+          {showZaloPane && (
+            <div
+              className={`min-w-0 min-h-0 h-full overflow-hidden ${
+                zaloFullScreen
+                  ? ""
+                  : "rounded-2xl border border-[#DDD6CC] shadow-sm"
+              }`}
+            >
+              <ZaloChatView
+                isActive={isActive && showZaloPane}
+                compact={!zaloFullScreen}
+                isFullScreen={zaloFullScreen}
+                onToggleFullScreen={() => setZaloFullScreen((v) => !v)}
+                onClose={() => {
+                  setShowZaloPane(false);
+                  setZaloFullScreen(false);
+                }}
+                onOpenBotsSetup={onOpenBotsSetup}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -1254,7 +1328,7 @@ export default function ChatView({
                   }
                   className="w-full rounded-lg border border-[#DDD6CC] px-3 py-2 text-xs"
                 >
-                  <option value="public">Public (các dự án đọc chéo)</option>
+                  <option value="public">Public (5 BU đọc chéo)</option>
                   <option value="internal">Internal (Chỉ nội bộ BU)</option>
                 </select>
               </div>

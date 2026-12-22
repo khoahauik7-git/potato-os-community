@@ -21,6 +21,10 @@ import {
   CheckCircle2,
   AlertCircle,
   ExternalLink,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import type {
   ZaloPersonalAccountRecord,
@@ -101,15 +105,24 @@ function getInitials(name: string): string {
 
 export default function ZaloChatView({
   isActive = true,
+  compact = false,
+  isFullScreen = false,
+  onToggleFullScreen,
+  onClose,
   onOpenBotsSetup,
 }: {
   isActive?: boolean;
+  compact?: boolean;
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
+  onClose?: () => void;
   onOpenBotsSetup?: () => void;
 }) {
   const [accounts, setAccounts] = useState<ZaloPersonalAccountRecord[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [threads, setThreads] = useState<ZaloPersonalThreadRecord[]>([]);
   const [loadingThreads, setLoadingThreads] = useState(true);
+  const [showThreadList, setShowThreadList] = useState(true);
 
   const [filterTab, setFilterTab] = useState<FilterTab>("recent");
   const [searchQuery, setSearchQuery] = useState("");
@@ -712,41 +725,54 @@ export default function ZaloChatView({
   return (
     <div className="h-full w-full flex flex-col bg-[#FAF8F5] overflow-hidden">
       {/* Top Zalo Bar */}
-      <div className="shrink-0 px-4 py-2.5 bg-[#F5F1EB] border-b border-[#E7E2DA] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-[#0068FF] text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
+      <div className="shrink-0 px-3 py-2 bg-[#F5F1EB] border-b border-[#E7E2DA] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowThreadList((v) => !v)}
+            className="p-1.5 rounded-lg border border-[#DDD6CC] bg-white hover:bg-sky-50 text-stone-700 transition cursor-pointer shrink-0"
+            title={showThreadList ? "Ẩn danh sách hội thoại để khung chat rộng hơn" : "Hiện danh sách hội thoại Zalo"}
+          >
+            {showThreadList ? (
+              <PanelLeftClose className="w-3.5 h-3.5" />
+            ) : (
+              <PanelLeftOpen className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <div className="w-7 h-7 rounded-lg bg-[#0068FF] text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
             Z
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm text-stone-900 truncate">
-                Zalo Chat trực tiếp
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold text-xs sm:text-sm text-stone-900 truncate">
+                Zalo Chat
               </span>
               {activeAccount && (
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold truncate max-w-[160px] ${
                     activeAccount.connectedLive
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-amber-100 text-amber-800"
                   }`}
                 >
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       activeAccount.connectedLive ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
                     }`}
                   />
-                  {activeAccount.displayName || activeAccount.name}
-                  {activeAccount.connectedLive ? " · Live" : " · Đang nối lại"}
+                  <span className="truncate">{activeAccount.displayName || activeAccount.name}</span>
                 </span>
               )}
             </div>
-            <div className="text-[11px] text-stone-500">
-              Dùng chung phiên Live với Potato OS — không xung đột đăng nhập Zalo Web · {groupCount} nhóm · {friendCount} bạn bè
-            </div>
+            {!compact && (
+              <div className="text-[11px] text-stone-500">
+                Dùng chung phiên Live với Potato OS — không xung đột Zalo Web · {groupCount} nhóm · {friendCount} bạn bè
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
           {accounts.length > 1 && (
             <select
               value={selectedAccountId}
@@ -754,7 +780,7 @@ export default function ZaloChatView({
                 setSelectedAccountId(e.target.value);
                 setSelectedThreadId("");
               }}
-              className="rounded-lg border border-[#DDD6CC] bg-white px-2.5 py-1.5 text-xs font-medium text-stone-800"
+              className="rounded-lg border border-[#DDD6CC] bg-white px-2 py-1 text-[11px] font-medium text-stone-800"
             >
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -768,7 +794,7 @@ export default function ZaloChatView({
             type="button"
             disabled={syncingPhoneHistory || !activeAccount}
             onClick={() => void handleSyncPhoneHistory()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-sky-800 transition cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-sky-800 transition cursor-pointer"
             title="Đồng bộ tin nhắn 14 ngày gần nhất từ Zalo điện thoại vào Potato OS (xác nhận trên điện thoại)"
           >
             {syncingPhoneHistory ? (
@@ -776,21 +802,50 @@ export default function ZaloChatView({
             ) : (
               <Smartphone className="w-3.5 h-3.5" />
             )}
-            <span className="hidden md:inline">Đồng bộ tin 14 ngày</span>
+            {!compact && <span className="hidden xl:inline">Đồng bộ 14 ngày</span>}
           </button>
 
           <button
             type="button"
             disabled={syncingContacts || !activeAccount}
             onClick={() => void handleSyncContacts()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DDD6CC] bg-white hover:bg-amber-50 disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-stone-700 transition cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6CC] bg-white hover:bg-amber-50 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-stone-700 transition cursor-pointer"
             title="Đồng bộ lại danh sách nhóm, bạn bè và tên gợi nhớ"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${syncingContacts ? "animate-spin text-amber-600" : ""}`}
             />
-            <span className="hidden sm:inline">Đồng bộ danh bạ</span>
+            {!compact && <span className="hidden xl:inline">Danh bạ</span>}
           </button>
+
+          {onToggleFullScreen && (
+            <button
+              type="button"
+              onClick={onToggleFullScreen}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6CC] bg-white hover:bg-sky-50 px-2 py-1.5 text-[11px] font-medium text-stone-700 transition cursor-pointer"
+              title={isFullScreen ? "Thu về chia màn song song với Chat AI" : "Mở rộng Zalo Chat toàn màn hình"}
+            >
+              {isFullScreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Chia màn</span>
+                </>
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg border border-[#DDD6CC] bg-white hover:bg-red-50 hover:text-red-600 text-stone-600 transition cursor-pointer"
+              title="Đóng khung Zalo Chat"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -826,7 +881,12 @@ export default function ZaloChatView({
       {/* Main 2-Column Zalo Web Layout */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* LEFT COLUMN: Search + Filter Tabs + Conversations */}
-        <div className="w-80 lg:w-[340px] shrink-0 border-r border-[#E7E2DA] bg-white flex flex-col min-h-0">
+        {showThreadList && (
+        <div
+          className={`${
+            compact ? "w-56 xl:w-64" : "w-80 lg:w-[340px]"
+          } shrink-0 border-r border-[#E7E2DA] bg-white flex flex-col min-h-0`}
+        >
           <div className="p-3 border-b border-[#EFECE6] space-y-2.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -963,6 +1023,7 @@ export default function ZaloChatView({
             )}
           </div>
         </div>
+        )}
 
         {/* RIGHT COLUMN: Live Zalo Conversation Stream */}
         <div className="flex-1 min-w-0 flex flex-col bg-[#FAF8F5] min-h-0">
