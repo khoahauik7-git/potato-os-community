@@ -1,9 +1,9 @@
 {
   "name": "Potato OS",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "channel": "public",
   "branch": "main",
   "repoUrl": "https://github.com/khoahauik7-git/potato-os-community.git",
-  "releasedAt": "2026-12-15",
-  "releaseNotes": "v1.0.2: Khắc phục triệt để độ tương phản Giao diện Tối (Dark Mode) trên toàn bộ các trang (Skills, Second Brain, Công việc, Bot Zalo/Tele, Cài đặt, Modal)."
+  "releasedAt": "2026-12-22",
+  "releaseNotes": "v1.1.0: Thêm màn hình Zalo Chat trực tiếp ngay trên Potato OS (dùng chung phiên Live không đá Zalo Web), tìm kiếm tên gợi nhớ, gửi ảnh/file Ctrl+V, kéo lịch sử nhóm & đồng bộ 14 ngày từ điện thoại, kèm AI Tóm tắt & AI Gợi ý trả lời 1 chạm."
 }

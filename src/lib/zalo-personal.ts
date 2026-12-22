@@ -610,6 +610,21 @@ function extractZaloMessageText(msg: Message): { text: string; msgType: string }
     const title = typeof obj.title === "string" ? obj.title.trim() : "";
     const desc = typeof obj.description === "string" ? obj.description.trim() : "";
     const href = typeof obj.href === "string" ? obj.href.trim() : "";
+    const thumb = typeof obj.thumb === "string" ? obj.thumb.trim() : "";
+
+    // Rich photo / image attachment -> embed markdown image so Zalo Chat UI displays it inline!
+    if (
+      (msgType.includes("photo") || msgType.includes("img") || /\.(?:png|jpe?g|webp|gif)(?:\?|$)/i.test(href || thumb)) &&
+      (href || thumb)
+    ) {
+      const imgUrl = href || thumb;
+      const caption = [title, desc].filter(Boolean).join(" — ");
+      return {
+        text: caption ? `![${caption}](${imgUrl})\n${caption}` : `![Hình ảnh](${imgUrl})`,
+        msgType: "image",
+      };
+    }
+
     const combined = [title, desc, href].filter(Boolean).join(" — ");
     if (combined) {
       return { text: `[Đính kèm] ${combined}`, msgType };
@@ -702,7 +717,7 @@ async function processZaloPersonalIncoming(
     : new Date().toISOString();
 
   const db = getDb();
-  // Deduplicate by msg_id
+  // Deduplicate by msg_id (or recent self-sent optimistic message saved within 15s)
   if (msgId) {
     const dup = db
       .prepare(
@@ -710,6 +725,27 @@ async function processZaloPersonalIncoming(
       )
       .get(handle.accountId, msgId);
     if (dup) return;
+  }
+  if (msg.isSelf) {
+    const cutoffIso = new Date(Date.now() - 15_000).toISOString();
+    const recentSelf = db
+      .prepare(
+        `SELECT id FROM zalo_personal_messages
+         WHERE account_id = ? AND thread_id = ? AND is_self = 1 AND content = ? AND created_at >= ?
+         LIMIT 1`
+      )
+      .get(handle.accountId, threadId, text.slice(0, 4000), cutoffIso) as
+      | { id: string }
+      | undefined;
+    if (recentSelf) {
+      if (msgId) {
+        db.prepare(`UPDATE zalo_personal_messages SET msg_id = ? WHERE id = ?`).run(
+          msgId,
+          recentSelf.id
+        );
+      }
+      return;
+    }
   }
 
   const fallbackTitle =
@@ -719,19 +755,19 @@ async function processZaloPersonalIncoming(
       ? `Zalo ${threadId.slice(-6)}`
       : senderName;
 
+  const previewClean = text.startsWith("![") ? "[Hình ảnh]" : text;
   const threadRow = upsertThreadFromMessage({
     accountId: handle.accountId,
     threadId,
     threadType,
     fallbackTitle,
-    preview: `${senderName}: ${text}`,
+    preview: `${senderName}: ${previewClean}`,
     isSelf: msg.isSelf,
     msgIso,
   });
 
-  // Only store messages for monitored threads
-  if (threadRow.monitored !== 1) return;
-
+  // Store messages for ALL threads so the built-in Zalo Chat UI displays live conversations
+  // immediately (monitored = 1 still strictly gates AI summaries, Bot /nhom & auto-reply!)
   const rowId = `zpm-${crypto.randomBytes(6).toString("hex")}`;
   db.prepare(
     `INSERT INTO zalo_personal_messages
@@ -755,16 +791,17 @@ async function processZaloPersonalIncoming(
     `UPDATE zalo_personal_accounts SET total_messages = total_messages + 1, updated_at = ? WHERE id = ?`
   ).run(new Date().toISOString(), handle.accountId);
 
-  // Prune beyond latest 600 messages per thread
+  // Prune beyond latest 600 messages for monitored threads, or 250 for regular chat threads
+  const keepLimit = threadRow.monitored === 1 ? 600 : 250;
   db.prepare(
     `DELETE FROM zalo_personal_messages
      WHERE account_id = ? AND thread_id = ?
        AND id NOT IN (
          SELECT id FROM zalo_personal_messages
          WHERE account_id = ? AND thread_id = ?
-         ORDER BY created_at DESC LIMIT 600
+         ORDER BY created_at DESC LIMIT ?
        )`
-  ).run(handle.accountId, threadId, handle.accountId, threadId);
+  ).run(handle.accountId, threadId, handle.accountId, threadId, keepLimit);
 
   // Resolve group name in background if still placeholder
   if (threadType === 1 && threadRow.title.startsWith("Nhóm ")) {
@@ -785,6 +822,9 @@ async function processZaloPersonalIncoming(
       })
       .catch(() => undefined);
   }
+
+  // Only allow auto-reply on explicitly monitored threads!
+  if (threadRow.monitored !== 1) return;
 
   // Never auto-reply to old synced history, own messages, or non-text stickers
   if (isOldHistory || msg.isSelf || msgType !== "webchat" && text.startsWith("[")) {
@@ -1402,17 +1442,305 @@ export async function sendManualZaloPersonalMessage(params: {
   const threadType =
     resolvedType === 1 ? ThreadType.Group : ThreadType.User;
 
+  const recordSentOutgoing = (
+    liveHandle: LiveAccountHandle,
+    bodyText: string,
+    sentResult?: unknown
+  ) => {
+    try {
+      const nowIso = new Date().toISOString();
+      const resObj =
+        sentResult && typeof sentResult === "object"
+          ? (sentResult as { message?: { msgId?: string | number } })
+          : undefined;
+      const msgId = resObj?.message?.msgId ? String(resObj.message.msgId) : "";
+      if (msgId) {
+        const dup = db
+          .prepare(
+            `SELECT id FROM zalo_personal_messages WHERE account_id = ? AND msg_id = ? LIMIT 1`
+          )
+          .get(params.accountId, msgId);
+        if (dup) return;
+      }
+      const rowId = `zpm-${crypto.randomBytes(6).toString("hex")}`;
+      db.prepare(
+        `INSERT INTO zalo_personal_messages
+          (id, account_id, thread_id, thread_type, msg_id, sender_id, sender_name, is_self, content, msg_type, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'webchat', ?)`
+      ).run(
+        rowId,
+        params.accountId,
+        params.threadId,
+        resolvedType === 1 ? 1 : 0,
+        msgId,
+        liveHandle.ownId || "",
+        liveHandle.displayName || "Bạn",
+        bodyText.slice(0, 4000),
+        nowIso
+      );
+      upsertThreadFromMessage({
+        accountId: params.accountId,
+        threadId: params.threadId,
+        threadType: resolvedType === 1 ? 1 : 0,
+        fallbackTitle: resolvedType === 1 ? `Nhóm ${params.threadId.slice(-6)}` : `Zalo ${params.threadId.slice(-6)}`,
+        preview: `${liveHandle.displayName || "Bạn"}: ${bodyText}`,
+        isSelf: true,
+        msgIso: nowIso,
+      });
+    } catch {
+      // non-fatal local echo persistence
+    }
+  };
+
   let live = await ensureLive(false);
+  const cleanText = params.text.trim();
   try {
-    await live.api.sendMessage(params.text.trim(), params.threadId, threadType);
+    const sentRes = await live.api.sendMessage(cleanText, params.threadId, threadType);
+    recordSentOutgoing(live, cleanText, sentRes);
     return { ok: true, accountName: live.displayName };
   } catch {
     // Socket may have gone stale overnight (e.g. 6:00 AM scheduled send) -> force-reconnect & retry once!
     live = await ensureLive(true);
     await new Promise((r) => setTimeout(r, 800));
-    await live.api.sendMessage(params.text.trim(), params.threadId, threadType);
+    const sentRes = await live.api.sendMessage(cleanText, params.threadId, threadType);
+    recordSentOutgoing(live, cleanText, sentRes);
     return { ok: true, accountName: live.displayName };
   }
+}
+
+/**
+ * Fetches recent group chat messages directly from Zalo servers via zca-js `getGroupChatHistory`
+ * and merges them cleanly into `zalo_personal_messages`.
+ */
+export async function loadZaloGroupHistory(params: {
+  accountId: string;
+  threadId: string;
+  count?: number;
+}): Promise<{ fetched: number; messages: ZaloPersonalMessageRecord[] }> {
+  const rt = getRuntime();
+  let live = rt.liveAccounts.get(params.accountId);
+  if (!live || !live.connected) {
+    const conn = await connectSavedZaloPersonalAccount(params.accountId);
+    if (conn.ok) live = rt.liveAccounts.get(params.accountId);
+  }
+  if (!live || !live.connected) {
+    return {
+      fetched: 0,
+      messages: listZaloPersonalMessages({
+        accountId: params.accountId,
+        threadId: params.threadId,
+        limit: 80,
+      }),
+    };
+  }
+
+  let fetched = 0;
+  try {
+    const res = await live.api.getGroupChatHistory(
+      params.threadId,
+      Math.min(50, Math.max(10, params.count ?? 30))
+    );
+    const list = Array.isArray(res?.groupMsgs) ? res.groupMsgs : [];
+    for (const gm of list) {
+      await processZaloPersonalIncoming(live, gm as unknown as Message, true);
+      fetched++;
+    }
+  } catch {
+    // fallback to existing local SQLite messages
+  }
+
+  return {
+    fetched,
+    messages: listZaloPersonalMessages({
+      accountId: params.accountId,
+      threadId: params.threadId,
+      limit: 100,
+    }),
+  };
+}
+
+/**
+ * Uses Potato OS Second Brain + recent Zalo messages in the open thread to draft
+ * a crisp, natural Vietnamese/English reply ready for the user to review & send.
+ */
+export async function draftAiReplyForZaloThread(params: {
+  accountId: string;
+  threadId: string;
+  user?: UserRecord;
+  instruction?: string;
+}): Promise<{ draft: string; assistantName: string }> {
+  const db = getDb();
+  const threadRow = db
+    .prepare(`SELECT * FROM zalo_personal_threads WHERE id = ?`)
+    .get(`${params.accountId}:${params.threadId}`) as unknown as RawThreadRow | undefined;
+  const threadTitle =
+    (threadRow?.alias_name && threadRow.alias_name.trim()) ||
+    threadRow?.title ||
+    "Cuộc trò chuyện Zalo";
+
+  const msgs = listZaloPersonalMessages({
+    accountId: params.accountId,
+    threadId: params.threadId,
+    limit: 20,
+  });
+
+  const transcript = msgs
+    .map((m) => `${m.senderName}${m.isSelf ? " (Mình)" : ""}: ${m.content}`)
+    .join("\n")
+    .slice(0, 6000);
+
+  const owner = params.user || getOwnerUser();
+  const projects = listProjects();
+  const pinnedProj =
+    threadRow?.project_id && threadRow.project_id !== "auto"
+      ? projects.find((p) => p.id === threadRow.project_id)
+      : null;
+
+  const modelId = getSetting("default_model") || DEFAULT_MODELS[0].id;
+  const hint = (params.instruction || "").trim();
+
+  const turn = await runAssistantTurn({
+    user: owner,
+    assistantId: pinnedProj?.assistantId || "free",
+    modelId,
+    useWorkingMemory: true,
+    history: [],
+    userMessage: `Hãy soạn giúp 1 tin nhắn Zalo trả lời ngắn gọn, tự nhiên, lịch sự để gửi vào ${
+      threadRow?.thread_type === 1 ? "nhóm" : "cuộc chat riêng"
+    } "${threadTitle}".
+${hint ? `Ý muốn của người gửi: ${hint}\n` : ""}
+QUAN TRỌNG: Chỉ trả về ĐÚNG nội dung tin nhắn sẵn sàng bấm Gửi (không giải thích dài dòng, không để dấu ngoặc kép bao ngoài, không dùng markdown cầu kỳ).
+
+=== TIN NHẮN GẦN NHẤT ===
+${transcript || "(Chưa có tin nhắn trước đó — hãy viết lời mở đầu tự nhiên theo ý muốn trên.)"}`,
+  });
+
+  const clean = turn.reply
+    .replace(/<potato_action>[\s\S]*?<\/potato_action>/gi, "")
+    .replace(/^["'“”]+|["'“”]+$/g, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .trim();
+
+  return {
+    draft: clean,
+    assistantName: pinnedProj?.shortName || "Potato AI",
+  };
+}
+
+/**
+ * Triggers Zalo official 14-day message sync from phone into Potato OS SQLite.
+ * User taps "Đồng ý / Cho phép đồng bộ" on Zalo mobile app when prompted.
+ */
+export async function syncZaloPhoneHistory(
+  accountId: string,
+  days = 14
+): Promise<{ conversationsSynced: number; messagesSynced: number }> {
+  const rt = getRuntime();
+  let live = rt.liveAccounts.get(accountId);
+  if (!live || !live.connected) {
+    const conn = await connectSavedZaloPersonalAccount(accountId);
+    if (conn.ok) live = rt.liveAccounts.get(accountId);
+  }
+  if (!live || !live.connected) {
+    throw new Error("Tài khoản Zalo Cá Nhân hiện chưa kết nối Live.");
+  }
+
+  const fromMs = Date.now() - Math.max(1, Math.min(30, days)) * 24 * 60 * 60 * 1000;
+  const res = await live.api.syncMessages({
+    from: fromMs,
+    deviceName: "Potato OS - Windows",
+    messages: true,
+    confirmTimeout: 60_000,
+    batchTimeout: 25_000,
+  });
+
+  const db = getDb();
+  let conversationsSynced = 0;
+  let messagesSynced = 0;
+
+  for (const conv of res?.conversations || []) {
+    const threadId = String(conv.threadId || "").trim();
+    if (!threadId) continue;
+    const threadType: 0 | 1 = conv.type === ThreadType.Group ? 1 : 0;
+    conversationsSynced++;
+
+    for (const sm of conv.messages || []) {
+      const msgId = String(sm.msgId && sm.msgId !== "0" ? sm.msgId : sm.cliMsgId || "");
+      const rawTxt = String(sm.content || "").trim();
+      if (!rawTxt) continue;
+      let displayTxt = rawTxt;
+      if (rawTxt.startsWith("{") && rawTxt.endsWith("}")) {
+        try {
+          const parsed = JSON.parse(rawTxt) as Record<string, unknown>;
+          const href = typeof parsed.href === "string" ? parsed.href : "";
+          const thumb = typeof parsed.thumb === "string" ? parsed.thumb : "";
+          const title = typeof parsed.title === "string" ? parsed.title : "";
+          if (href || thumb) {
+            displayTxt = title ? `![${title}](${href || thumb})\n${title}` : `![Hình ảnh](${href || thumb})`;
+          } else if (title) {
+            displayTxt = `[Đính kèm] ${title}`;
+          }
+        } catch {
+          // keep raw
+        }
+      }
+      if (msgId) {
+        const dup = db
+          .prepare(`SELECT id FROM zalo_personal_messages WHERE account_id = ? AND msg_id = ? LIMIT 1`)
+          .get(accountId, msgId);
+        if (dup) continue;
+      }
+      const uidFrom = String(sm.uidFrom || "");
+      const isSelf = Boolean(uidFrom && uidFrom === live.ownId);
+      const tsNum = Number(sm.ts || Date.now());
+      const msgIso = Number.isFinite(tsNum) && tsNum > 1_000_000_000
+        ? new Date(tsNum < 10_000_000_000 ? tsNum * 1000 : tsNum).toISOString()
+        : new Date().toISOString();
+      const senderName = isSelf
+        ? live.displayName || "Bạn"
+        : uidFrom
+        ? `Zalo ${uidFrom.slice(-5)}`
+        : "Zalo";
+
+      db.prepare(
+        `INSERT INTO zalo_personal_messages
+          (id, account_id, thread_id, thread_type, msg_id, sender_id, sender_name, is_self, content, msg_type, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `zpm-${crypto.randomBytes(6).toString("hex")}`,
+        accountId,
+        threadId,
+        threadType,
+        msgId,
+        uidFrom,
+        senderName,
+        isSelf ? 1 : 0,
+        displayTxt.slice(0, 4000),
+        String(sm.msgType || "text"),
+        msgIso
+      );
+      messagesSynced++;
+    }
+
+    if (conv.messages && conv.messages.length > 0) {
+      const last = conv.messages[conv.messages.length - 1];
+      const tsNum = Number(last.ts || conv.lastTs || Date.now());
+      const lastIso = Number.isFinite(tsNum) && tsNum > 1_000_000_000
+        ? new Date(tsNum < 10_000_000_000 ? tsNum * 1000 : tsNum).toISOString()
+        : new Date().toISOString();
+      upsertThreadFromMessage({
+        accountId,
+        threadId,
+        threadType,
+        fallbackTitle: threadType === 1 ? `Nhóm ${threadId.slice(-6)}` : `Zalo ${threadId.slice(-6)}`,
+        preview: String(last.content || "[Tin nhắn]").slice(0, 120),
+        isSelf: String(last.uidFrom || "") === live.ownId,
+        msgIso: lastIso,
+      });
+    }
+  }
+
+  return { conversationsSynced, messagesSynced };
 }
 
 function readImageDimensionsFromBuffer(buf: Buffer, ext: string): {
@@ -1499,6 +1827,50 @@ export async function sendLocalFileViaZaloPersonal(params: {
     targetThreadId,
     targetType
   );
+
+  // Immediately record outgoing file message in local thread log so Zalo Chat UI shows it right away
+  try {
+    const db = getDb();
+    const nowIso = new Date().toISOString();
+    const isImg = /\.(?:png|jpe?g|webp|gif)$/i.test(safeFileName);
+    const captionClean = (params.caption || "").trim();
+    const displayContent = isImg
+      ? captionClean
+        ? `[Hình ảnh: ${safeFileName}]\n${captionClean}`
+        : `[Hình ảnh: ${safeFileName}]`
+      : captionClean
+      ? `[Tệp đính kèm: ${safeFileName}]\n${captionClean}`
+      : `[Tệp đính kèm: ${safeFileName}]`;
+    db.prepare(
+      `INSERT INTO zalo_personal_messages
+        (id, account_id, thread_id, thread_type, msg_id, sender_id, sender_name, is_self, content, msg_type, created_at)
+       VALUES (?, ?, ?, ?, '', ?, ?, 1, ?, ?, ?)`
+    ).run(
+      `zpm-${crypto.randomBytes(6).toString("hex")}`,
+      handle.accountId,
+      targetThreadId,
+      params.threadType === 1 ? 1 : 0,
+      handle.ownId || "",
+      handle.displayName || "Bạn",
+      displayContent,
+      isImg ? "image" : "file",
+      nowIso
+    );
+    upsertThreadFromMessage({
+      accountId: handle.accountId,
+      threadId: targetThreadId,
+      threadType: params.threadType === 1 ? 1 : 0,
+      fallbackTitle:
+        params.threadType === 1
+          ? `Nhóm ${targetThreadId.slice(-6)}`
+          : `Zalo ${targetThreadId.slice(-6)}`,
+      preview: `${handle.displayName || "Bạn"}: ${displayContent}`,
+      isSelf: true,
+      msgIso: nowIso,
+    });
+  } catch {
+    // non-fatal
+  }
 
   return { delivered: true, accountName: handle.displayName };
 }

@@ -4,14 +4,19 @@ import {
   connectSavedZaloPersonalAccount,
   deleteZaloPersonalAccount,
   disconnectZaloPersonalAccount,
+  draftAiReplyForZaloThread,
   listZaloPersonalMessages,
+  loadZaloGroupHistory,
+  sendLocalFileViaZaloPersonal,
   sendManualZaloPersonalMessage,
   setAllZaloPersonalThreadsMonitored,
   summarizeZaloThread,
   syncZaloPersonalThreads,
+  syncZaloPhoneHistory,
   updateZaloPersonalThread,
   type ZaloReplyMode,
 } from "@/lib/zalo-personal";
+import { resolveAttachmentLocalFiles } from "@/lib/attachments";
 
 export const dynamic = "force-dynamic";
 
@@ -30,13 +35,21 @@ export async function POST(
       | "connect"
       | "disconnect"
       | "sync"
+      | "sync_history"
+      | "load_group_history"
       | "summarize"
+      | "draft_reply"
       | "send"
+      | "send_file"
       | "messages"
       | "set_all_monitored";
     threadId?: string;
     text?: string;
+    caption?: string;
+    instruction?: string;
+    attachmentIds?: string[];
     limit?: number;
+    days?: number;
     monitored?: boolean;
     threadType?: 0 | 1;
   };
@@ -57,6 +70,63 @@ export async function POST(
     if (action === "sync") {
       const stats = await syncZaloPersonalThreads(accountId);
       return NextResponse.json({ ok: true, ...stats });
+    }
+    if (action === "sync_history") {
+      const stats = await syncZaloPhoneHistory(accountId, body.days ?? 14);
+      return NextResponse.json({ ok: true, ...stats });
+    }
+    if (action === "load_group_history") {
+      if (!body.threadId) {
+        return NextResponse.json({ error: "Thiếu threadId" }, { status: 400 });
+      }
+      const res = await loadZaloGroupHistory({
+        accountId,
+        threadId: body.threadId,
+        count: body.limit ?? 30,
+      });
+      return NextResponse.json({ ok: true, ...res });
+    }
+    if (action === "draft_reply") {
+      if (!body.threadId) {
+        return NextResponse.json({ error: "Thiếu threadId" }, { status: 400 });
+      }
+      const res = await draftAiReplyForZaloThread({
+        accountId,
+        threadId: body.threadId,
+        user,
+        instruction: body.instruction,
+      });
+      return NextResponse.json({ ok: true, ...res });
+    }
+    if (action === "send_file") {
+      if (!body.threadId || !Array.isArray(body.attachmentIds) || body.attachmentIds.length === 0) {
+        return NextResponse.json(
+          { error: "Thiếu threadId hoặc tệp đính kèm để gửi." },
+          { status: 400 }
+        );
+      }
+      const files = resolveAttachmentLocalFiles(body.attachmentIds, user.id);
+      if (files.length === 0) {
+        return NextResponse.json(
+          { error: "Không tìm thấy tệp đính kèm trên máy chủ." },
+          { status: 404 }
+        );
+      }
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const r = await sendLocalFileViaZaloPersonal({
+          localPath: f.localPath,
+          fileName: f.fileName,
+          caption: i === 0 ? body.caption || body.text || "" : "",
+          accountId,
+          threadId: body.threadId,
+          threadType: body.threadType === 1 ? 1 : 0,
+        });
+        if (!r.delivered) {
+          throw new Error(r.reason || "Không thể gửi tệp sang Zalo");
+        }
+      }
+      return NextResponse.json({ ok: true, sentCount: files.length });
     }
     if (action === "set_all_monitored") {
       const changed = setAllZaloPersonalThreadsMonitored(
@@ -102,6 +172,10 @@ export async function POST(
         accountId,
         threadId: body.threadId,
         text: body.text || "",
+        threadType:
+          body.threadType === 0 || body.threadType === 1
+            ? body.threadType
+            : undefined,
       });
       return NextResponse.json({ ok: true });
     }
