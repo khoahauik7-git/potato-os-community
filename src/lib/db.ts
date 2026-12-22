@@ -486,6 +486,26 @@ export function getDb(): DatabaseSync {
   } catch {
     // column already exists
   }
+  try {
+    db.exec(`ALTER TABLE zalo_personal_messages ADD COLUMN cli_msg_id TEXT NOT NULL DEFAULT ''`);
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec(`ALTER TABLE zalo_personal_messages ADD COLUMN media_json TEXT NOT NULL DEFAULT ''`);
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec(`ALTER TABLE zalo_personal_messages ADD COLUMN reactions_json TEXT NOT NULL DEFAULT '[]'`);
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec(`ALTER TABLE zalo_personal_messages ADD COLUMN is_recalled INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // column already exists
+  }
 
   seedInitialData(db);
   globalThis.__potatoDb = db;

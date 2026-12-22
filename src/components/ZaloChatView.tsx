@@ -25,8 +25,20 @@ import {
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Download,
+  FileText,
+  Film,
+  Mic,
+  Smile,
+  RotateCcw,
+  Trash2,
+  ThumbsUp,
+  Image as ImageIcon,
+  Heart,
 } from "lucide-react";
 import type {
+  ZaloMediaInfo,
+  ZaloMessageReaction,
   ZaloPersonalAccountRecord,
   ZaloPersonalMessageRecord,
   ZaloPersonalThreadRecord,
@@ -103,6 +115,128 @@ function getInitials(name: string): string {
   return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
 }
 
+const QUICK_REACTIONS = [
+  { key: "heart", emoji: "❤️", label: "Tim" },
+  { key: "like", emoji: "👍", label: "Thích" },
+  { key: "haha", emoji: "😂", label: "Haha" },
+  { key: "wow", emoji: "😮", label: "Wow" },
+  { key: "cry", emoji: "😢", label: "Buồn" },
+  { key: "angry", emoji: "😠", label: "Phẫn nộ" },
+] as const;
+
+const EMOJI_CATEGORIES: Array<{
+  id: string;
+  label: string;
+  emojis: string[];
+}> = [
+  {
+    id: "popular",
+    label: "Phổ biến",
+    emojis: [
+      "😀", "😁", "😂", "🤣", "😊", "🥰", "😍", "😘",
+      "😉", "😎", "🤔", "😅", "😭", "😮", "😡", "🙏",
+      "👍", "👌", "👏", "🤝", "❤️", "🔥", "🎉", "✅",
+    ],
+  },
+  {
+    id: "faces",
+    label: "Mặt cười",
+    emojis: [
+      "🙂", "🙃", "😌", "😇", "🤩", "🥳", "😋", "😜",
+      "🤪", "🧐", "🤓", "😏", "😒", "😞", "😔", "😢",
+      "🥺", "😤", "🤬", "🤯", "😱", "😴", "🤧", "🤒",
+    ],
+  },
+  {
+    id: "gestures",
+    label: "Cử chỉ & Tim",
+    emojis: [
+      "👍", "👎", "👊", "✊", "🤞", "✌️", "🤟", "🤘",
+      "👋", "🤚", "🖐️", "✋", "💪", "🙌", "👏", "🙏",
+      "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "💔",
+    ],
+  },
+  {
+    id: "work",
+    label: "Công việc",
+    emojis: [
+      "✅", "❌", "⚠️", "📌", "📍", "📎", "📄", "📊",
+      "📈", "📅", "⏰", "🔔", "💡", "🚀", "🎯", "💼",
+      "📞", "📧", "💻", "🛵", "☕", "🍻", "🎁", "💯",
+    ],
+  },
+];
+
+function buildZaloMediaProxyUrl(
+  rawUrl: string,
+  options?: { download?: boolean; name?: string }
+): string {
+  const qs = new URLSearchParams({ url: rawUrl });
+  if (options?.download) qs.set("download", "1");
+  if (options?.name) qs.set("name", options.name);
+  return `/api/zalo-personal/media?${qs.toString()}`;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDuration(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "";
+  const total = sec > 3600 ? Math.round(sec / 1000) : Math.round(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function getFileExtBadge(fileName?: string): {
+  label: string;
+  color: string;
+} {
+  const ext = (fileName || "").split(".").pop()?.toLowerCase() || "";
+  if (ext === "pdf") return { label: "PDF", color: "bg-red-100 text-red-700" };
+  if (ext === "doc" || ext === "docx")
+    return { label: "DOC", color: "bg-blue-100 text-blue-700" };
+  if (ext === "xls" || ext === "xlsx" || ext === "csv")
+    return { label: "XLS", color: "bg-emerald-100 text-emerald-700" };
+  if (ext === "ppt" || ext === "pptx")
+    return { label: "PPT", color: "bg-orange-100 text-orange-700" };
+  if (ext === "zip" || ext === "rar" || ext === "7z")
+    return { label: "ZIP", color: "bg-amber-100 text-amber-800" };
+  return {
+    label: ext ? ext.toUpperCase().slice(0, 4) : "FILE",
+    color: "bg-stone-200 text-stone-700",
+  };
+}
+
+function groupReactions(
+  list: ZaloMessageReaction[],
+  ownId: string
+): Array<{ key: string; emoji: string; count: number; reactedByMe: boolean; names: string[] }> {
+  const map = new Map<
+    string,
+    { key: string; emoji: string; count: number; reactedByMe: boolean; names: string[] }
+  >();
+  for (const r of list || []) {
+    const k = r.emoji || r.key;
+    const cur = map.get(k) || {
+      key: r.key,
+      emoji: r.emoji || "👍",
+      count: 0,
+      reactedByMe: false,
+      names: [],
+    };
+    cur.count += 1;
+    if (ownId && r.userId === ownId) cur.reactedByMe = true;
+    if (r.userName) cur.names.push(r.userName);
+    map.set(k, cur);
+  }
+  return Array.from(map.values());
+}
+
 export default function ZaloChatView({
   isActive = true,
   compact = false,
@@ -149,13 +283,22 @@ export default function ZaloChatView({
     type: "ok" | "err" | "info";
     text: string;
   } | null>(null);
-  const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
+  const [zoomImage, setZoomImage] = useState<{
+    src: string;
+    downloadUrl: string;
+    fileName?: string;
+  } | null>(null);
+  const [openReactMsgId, setOpenReactMsgId] = useState<string | null>(null);
+  const [busyMsgId, setBusyMsgId] = useState<string | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [emojiCategory, setEmojiCategory] = useState<string>("popular");
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMsgCountRef = useRef<number>(0);
   const prevThreadRef = useRef<string>("");
   const autoLoadedGroupsRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const showToast = useCallback(
@@ -639,27 +782,404 @@ export default function ZaloChatView({
     }
   }
 
-  function renderMessageBody(content: string, isSelf: boolean) {
-    const imgMatch = content.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)(?:\n([\s\S]*))?$/);
-    if (imgMatch) {
-      const [, alt, url, caption] = imgMatch;
+  async function handleReactMessage(messageId: string, reactionKey: string) {
+    if (!activeAccount || busyMsgId === messageId) return;
+    setOpenReactMsgId(null);
+    setBusyMsgId(messageId);
+    try {
+      const res = await fetch(`/api/zalo-personal/${activeAccount.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "react",
+          messageId,
+          reaction: reactionKey,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        reactions?: ZaloMessageReaction[];
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? { ...m, reactions: data.reactions || [] }
+              : m
+          )
+        );
+      } else {
+        showToast("err", data.error || "Không thả cảm xúc được cho tin nhắn này.");
+      }
+    } catch {
+      showToast("err", "Lỗi kết nối khi thả cảm xúc Zalo.");
+    } finally {
+      setBusyMsgId(null);
+    }
+  }
+
+  async function handleRecallMessage(messageId: string) {
+    if (!activeAccount || busyMsgId === messageId) return;
+    setOpenReactMsgId(null);
+    setBusyMsgId(messageId);
+    try {
+      const res = await fetch(`/api/zalo-personal/${activeAccount.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "recall",
+          messageId,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (res.ok && data.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  isRecalled: true,
+                  content: "Tin nhắn đã được thu hồi",
+                  media: null,
+                  reactions: [],
+                }
+              : m
+          )
+        );
+        showToast("ok", "Đã thu hồi tin nhắn trên Zalo!");
+      } else {
+        showToast("err", data.error || "Không thu hồi được tin nhắn này.");
+      }
+    } catch {
+      showToast("err", "Lỗi kết nối khi thu hồi tin nhắn.");
+    } finally {
+      setBusyMsgId(null);
+    }
+  }
+
+  async function handleDeleteMessage(messageId: string) {
+    if (!activeAccount || busyMsgId === messageId) return;
+    setOpenReactMsgId(null);
+    setBusyMsgId(messageId);
+    try {
+      const res = await fetch(`/api/zalo-personal/${activeAccount.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_message",
+          messageId,
+          onlyMe: true,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        remoteDeleted?: boolean;
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        showToast(
+          "ok",
+          data.remoteDeleted
+            ? "Đã xóa tin nhắn ở phía anh trên Zalo!"
+            : "Đã xóa tin nhắn khỏi khung chat."
+        );
+      } else {
+        showToast("err", data.error || "Không xóa được tin nhắn này.");
+      }
+    } catch {
+      showToast("err", "Lỗi kết nối khi xóa tin nhắn.");
+    } finally {
+      setBusyMsgId(null);
+    }
+  }
+
+  async function handleSendQuickLike() {
+    if (!activeAccount || !selectedThread || sending) return;
+    setSending(true);
+    try {
+      const res = await fetch(`/api/zalo-personal/${activeAccount.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send",
+          threadId: selectedThread.threadId,
+          threadType: selectedThread.threadType,
+          text: "👍",
+        }),
+      });
+      if (res.ok) {
+        await fetchMessages(activeAccount.id, selectedThread.threadId, true);
+        void fetchThreads(true);
+      }
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function insertEmoji(emoji: string) {
+    const el = textareaRef.current;
+    if (!el) {
+      setComposerText((prev) => prev + emoji);
+      return;
+    }
+    const start = el.selectionStart ?? composerText.length;
+    const end = el.selectionEnd ?? composerText.length;
+    const next =
+      composerText.slice(0, start) + emoji + composerText.slice(end);
+    setComposerText(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  function renderMediaContent(media: ZaloMediaInfo, isSelf: boolean) {
+    const proxyViewUrl = buildZaloMediaProxyUrl(media.url, {
+      name: media.fileName,
+    });
+    const proxyDownloadUrl = buildZaloMediaProxyUrl(media.url, {
+      download: true,
+      name: media.fileName,
+    });
+
+    if (media.kind === "sticker") {
       return (
-        <div className="space-y-1.5">
+        <div className="py-0.5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={url}
-            alt={alt || "Hình ảnh Zalo"}
-            onClick={() => setZoomImageUrl(url)}
-            className="max-w-[280px] sm:max-w-[340px] max-h-[300px] rounded-xl object-cover cursor-zoom-in border border-black/10"
+            src={proxyViewUrl}
+            alt="Sticker Zalo"
+            onError={(e) => {
+              const img = e.currentTarget;
+              if (img.dataset.fallback !== "1") {
+                img.dataset.fallback = "1";
+                img.src = media.url;
+              }
+            }}
+            className="w-28 h-28 object-contain select-none"
           />
-          {caption?.trim() && (
+        </div>
+      );
+    }
+
+    if (media.kind === "image") {
+      return (
+        <div className="space-y-1.5">
+          <div className="relative group/media inline-block">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={proxyViewUrl}
+              alt={media.fileName || "Hình ảnh Zalo"}
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (img.dataset.fallback !== "1") {
+                  img.dataset.fallback = "1";
+                  img.src = media.thumb || media.url;
+                }
+              }}
+              onClick={() =>
+                setZoomImage({
+                  src: proxyViewUrl,
+                  downloadUrl: proxyDownloadUrl,
+                  fileName: media.fileName,
+                })
+              }
+              className="max-w-[260px] sm:max-w-[320px] max-h-[300px] rounded-xl object-cover cursor-zoom-in border border-black/10 bg-black/5"
+            />
+            <a
+              href={proxyDownloadUrl}
+              download={media.fileName || "zalo-image.jpg"}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute bottom-2 right-2 opacity-0 group-hover/media:opacity-100 transition inline-flex items-center gap-1 rounded-lg bg-black/70 hover:bg-black/85 text-white px-2 py-1 text-[11px] font-medium shadow-sm"
+              title="Tải ảnh về máy"
+            >
+              <Download className="w-3 h-3" />
+              <span>Tải</span>
+            </a>
+          </div>
+          {media.caption?.trim() && (
             <div className="whitespace-pre-wrap break-words text-[13px]">
-              {caption.trim()}
+              {media.caption.trim()}
             </div>
           )}
         </div>
       );
     }
+
+    if (media.kind === "video") {
+      const posterUrl = media.thumb
+        ? buildZaloMediaProxyUrl(media.thumb)
+        : undefined;
+      return (
+        <div className="space-y-1.5">
+          <div className="rounded-xl overflow-hidden border border-black/15 bg-black max-w-[300px] sm:max-w-[360px]">
+            <video
+              controls
+              preload="metadata"
+              poster={posterUrl}
+              className="w-full max-h-[280px] bg-black"
+            >
+              <source src={proxyViewUrl} />
+            </video>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span
+              className={`inline-flex items-center gap-1 truncate ${
+                isSelf ? "text-sky-100" : "text-stone-500"
+              }`}
+            >
+              <Film className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{media.fileName || "Video Zalo"}</span>
+              {media.duration ? <span>· {formatDuration(media.duration)}</span> : null}
+              {media.fileSize ? <span>· {formatFileSize(media.fileSize)}</span> : null}
+            </span>
+            <a
+              href={proxyDownloadUrl}
+              download={media.fileName || "zalo-video.mp4"}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-semibold shrink-0 transition ${
+                isSelf
+                  ? "bg-white/20 hover:bg-white/30 text-white"
+                  : "bg-sky-50 hover:bg-sky-100 text-sky-700"
+              }`}
+            >
+              <Download className="w-3 h-3" />
+              Tải video
+            </a>
+          </div>
+          {media.caption?.trim() && (
+            <div className="whitespace-pre-wrap break-words text-[13px]">
+              {media.caption.trim()}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (media.kind === "voice") {
+      return (
+        <div className="space-y-1.5 min-w-[230px]">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium">
+            <Mic className="w-3.5 h-3.5 shrink-0" />
+            <span>Tin nhắn thoại</span>
+            {media.duration ? <span>({formatDuration(media.duration)})</span> : null}
+          </div>
+          <audio
+            controls
+            preload="metadata"
+            src={proxyViewUrl}
+            className="w-full max-w-[260px] h-9"
+          />
+          <div className="flex justify-end">
+            <a
+              href={proxyDownloadUrl}
+              download={media.fileName || "zalo-voice.m4a"}
+              className={`inline-flex items-center gap-1 text-[11px] font-medium underline ${
+                isSelf ? "text-sky-100 hover:text-white" : "text-sky-700"
+              }`}
+            >
+              <Download className="w-3 h-3" />
+              Tải ghi âm
+            </a>
+          </div>
+        </div>
+      );
+    }
+
+    // File attachment card (PDF, Word, Excel, ZIP, etc.)
+    const badge = getFileExtBadge(media.fileName);
+    const sizeText = formatFileSize(media.fileSize);
+    return (
+      <div className="space-y-1.5 min-w-[220px] max-w-[320px]">
+        <div
+          className={`flex items-center gap-2.5 rounded-xl p-2.5 border ${
+            isSelf
+              ? "bg-white/15 border-white/25"
+              : "bg-[#FAF8F5] border-[#E7E2DA]"
+          }`}
+        >
+          <div
+            className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center font-bold text-[10px] shrink-0 ${badge.color}`}
+          >
+            <FileText className="w-4 h-4 mb-0.5" />
+            <span>{badge.label}</span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <div
+              className={`text-xs font-semibold truncate ${
+                isSelf ? "text-white" : "text-stone-900"
+              }`}
+              title={media.fileName || "Tệp đính kèm"}
+            >
+              {media.fileName || "Tệp đính kèm Zalo"}
+            </div>
+            <div
+              className={`text-[10px] mt-0.5 ${
+                isSelf ? "text-sky-100/80" : "text-stone-500"
+              }`}
+            >
+              {sizeText ? `${sizeText} · ` : ""}Tệp Zalo
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <a
+              href={proxyViewUrl}
+              target="_blank"
+              rel="noreferrer"
+              className={`p-1.5 rounded-lg transition ${
+                isSelf
+                  ? "bg-white/20 hover:bg-white/30 text-white"
+                  : "bg-white hover:bg-sky-50 text-stone-700 border border-[#DDD6CC]"
+              }`}
+              title="Mở xem tệp"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
+              href={proxyDownloadUrl}
+              download={media.fileName || "zalo-file"}
+              className={`p-1.5 rounded-lg transition ${
+                isSelf
+                  ? "bg-white text-[#0068FF] hover:bg-sky-50"
+                  : "bg-[#0068FF] hover:bg-blue-700 text-white"
+              }`}
+              title="Tải tệp về máy"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+        {media.caption?.trim() && (
+          <div className="whitespace-pre-wrap break-words text-[13px]">
+            {media.caption.trim()}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function renderMessageBody(msg: ZaloPersonalMessageRecord) {
+    if (msg.isRecalled) {
+      return (
+        <div
+          className={`flex items-center gap-1.5 italic text-xs ${
+            msg.isSelf ? "text-sky-100/85" : "text-stone-400"
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+          <span>Tin nhắn đã được thu hồi</span>
+        </div>
+      );
+    }
+
+    if (msg.media) {
+      return renderMediaContent(msg.media, msg.isSelf);
+    }
+
+    const content = msg.content;
+    const isSelf = msg.isSelf;
 
     // Linkify URLs inside regular text
     const parts = content.split(/(https?:\/\/[^\s<>]+)/gi);
@@ -1204,6 +1724,14 @@ export default function ZaloChatView({
                       selectedThread.threadType === 1 &&
                       (!prev || prev.senderId !== m.senderId || showDay);
 
+                    const isSticker = m.media?.kind === "sticker" && !m.isRecalled;
+                    const groupedReacts = groupReactions(
+                      m.reactions || [],
+                      activeAccount?.ownId || ""
+                    );
+                    const isReactOpen = openReactMsgId === m.id;
+                    const isBusy = busyMsgId === m.id;
+
                     return (
                       <div key={m.id}>
                         {showDay && (
@@ -1214,15 +1742,81 @@ export default function ZaloChatView({
                           </div>
                         )}
                         <div
-                          className={`flex ${
+                          className={`group/msg flex items-end gap-1.5 ${
                             m.isSelf ? "justify-end" : "justify-start"
-                          }`}
+                          } ${groupedReacts.length > 0 ? "mb-2.5" : ""}`}
                         >
+                          {/* Hover Actions on LEFT side for self messages */}
+                          {m.isSelf && !m.isRecalled && (
+                            <div className="relative flex items-center gap-0.5 opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100 transition shrink-0 pb-1">
+                              {isReactOpen && (
+                                <div className="absolute bottom-full right-0 mb-1.5 z-30 flex items-center gap-0.5 rounded-full border border-[#DDD6CC] bg-white px-2 py-1 shadow-lg">
+                                  {QUICK_REACTIONS.map((rx) => (
+                                    <button
+                                      key={rx.key}
+                                      type="button"
+                                      onClick={() =>
+                                        void handleReactMessage(m.id, rx.key)
+                                      }
+                                      className="w-7 h-7 rounded-full hover:bg-stone-100 hover:scale-125 transition flex items-center justify-center text-base cursor-pointer"
+                                      title={rx.label}
+                                    >
+                                      {rx.emoji}
+                                    </button>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleReactMessage(m.id, "none")
+                                    }
+                                    className="w-6 h-6 rounded-full hover:bg-red-50 text-stone-400 hover:text-red-500 flex items-center justify-center text-xs cursor-pointer"
+                                    title="Bỏ biểu cảm"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setOpenReactMsgId(isReactOpen ? null : m.id)
+                                }
+                                className="p-1.5 rounded-full border border-[#E7E2DA] bg-white hover:bg-rose-50 hover:text-rose-500 text-stone-500 shadow-2xs transition cursor-pointer"
+                                title="Thả tim / cảm xúc"
+                              >
+                                <Heart className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleRecallMessage(m.id)}
+                                className="p-1.5 rounded-full border border-[#E7E2DA] bg-white hover:bg-amber-50 hover:text-amber-700 text-stone-500 shadow-2xs transition cursor-pointer"
+                                title="Thu hồi tin nhắn trên Zalo"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleDeleteMessage(m.id)}
+                                className="p-1.5 rounded-full border border-[#E7E2DA] bg-white hover:bg-red-50 hover:text-red-600 text-stone-500 shadow-2xs transition cursor-pointer"
+                                title="Xóa tin nhắn"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+
                           <div
-                            className={`max-w-[78%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-2xs ${
-                              m.isSelf
-                                ? "bg-[#0068FF] text-white rounded-br-md"
-                                : "bg-white border border-[#E7E2DA] text-stone-900 rounded-bl-md"
+                            className={`relative max-w-[78%] sm:max-w-[70%] ${
+                              isSticker
+                                ? "px-1 py-0.5"
+                                : `rounded-2xl px-3.5 py-2 shadow-2xs ${
+                                    m.isSelf
+                                      ? "bg-[#0068FF] text-white rounded-br-md"
+                                      : "bg-white border border-[#E7E2DA] text-stone-900 rounded-bl-md"
+                                  }`
                             }`}
                           >
                             {showSenderName && (
@@ -1230,15 +1824,122 @@ export default function ZaloChatView({
                                 {m.senderName}
                               </div>
                             )}
-                            {renderMessageBody(m.content, m.isSelf)}
+                            {renderMessageBody(m)}
                             <div
                               className={`text-[10px] mt-1 text-right ${
-                                m.isSelf ? "text-sky-100/80" : "text-stone-400"
+                                isSticker
+                                  ? "text-stone-400"
+                                  : m.isSelf
+                                  ? "text-sky-100/80"
+                                  : "text-stone-400"
                               }`}
                             >
                               {formatShortTime(m.createdAt)}
                             </div>
+
+                            {/* Reaction Pills */}
+                            {groupedReacts.length > 0 && (
+                              <div
+                                className={`absolute -bottom-3 ${
+                                  m.isSelf ? "right-2" : "left-2"
+                                } flex items-center gap-1`}
+                              >
+                                {groupedReacts.map((gr) => (
+                                  <button
+                                    key={gr.emoji}
+                                    type="button"
+                                    onClick={() =>
+                                      void handleReactMessage(
+                                        m.id,
+                                        gr.reactedByMe ? "none" : gr.key
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] border shadow-xs transition cursor-pointer ${
+                                      gr.reactedByMe
+                                        ? "bg-sky-50 border-sky-300 text-sky-900"
+                                        : "bg-white border-[#DDD6CC] text-stone-700"
+                                    }`}
+                                    title={
+                                      gr.names.length > 0
+                                        ? `${gr.names.join(", ")} (Bấm để ${
+                                            gr.reactedByMe ? "bỏ" : "thả cùng"
+                                          })`
+                                        : "Bấm để thả / bỏ biểu cảm"
+                                    }
+                                  >
+                                    <span>{gr.emoji}</span>
+                                    {gr.count > 1 && (
+                                      <span className="font-semibold text-[10px]">
+                                        {gr.count}
+                                      </span>
+                                    )}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </div>
+
+                          {/* Hover Actions on RIGHT side for received messages */}
+                          {!m.isSelf && !m.isRecalled && (
+                            <div className="relative flex items-center gap-0.5 opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100 transition shrink-0 pb-1">
+                              {isReactOpen && (
+                                <div className="absolute bottom-full left-0 mb-1.5 z-30 flex items-center gap-0.5 rounded-full border border-[#DDD6CC] bg-white px-2 py-1 shadow-lg">
+                                  {QUICK_REACTIONS.map((rx) => (
+                                    <button
+                                      key={rx.key}
+                                      type="button"
+                                      onClick={() =>
+                                        void handleReactMessage(m.id, rx.key)
+                                      }
+                                      className="w-7 h-7 rounded-full hover:bg-stone-100 hover:scale-125 transition flex items-center justify-center text-base cursor-pointer"
+                                      title={rx.label}
+                                    >
+                                      {rx.emoji}
+                                    </button>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleReactMessage(m.id, "none")
+                                    }
+                                    className="w-6 h-6 rounded-full hover:bg-red-50 text-stone-400 hover:text-red-500 flex items-center justify-center text-xs cursor-pointer"
+                                    title="Bỏ biểu cảm"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setOpenReactMsgId(isReactOpen ? null : m.id)
+                                }
+                                className="p-1.5 rounded-full border border-[#E7E2DA] bg-white hover:bg-rose-50 hover:text-rose-500 text-stone-500 shadow-2xs transition cursor-pointer"
+                                title="Thả tim / cảm xúc"
+                              >
+                                <Heart className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleReactMessage(m.id, "like")}
+                                className="p-1.5 rounded-full border border-[#E7E2DA] bg-white hover:bg-sky-50 hover:text-[#0068FF] text-stone-500 shadow-2xs transition cursor-pointer"
+                                title="Thả Like nhanh"
+                              >
+                                <ThumbsUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleDeleteMessage(m.id)}
+                                className="p-1.5 rounded-full border border-[#E7E2DA] bg-white hover:bg-red-50 hover:text-red-600 text-stone-500 shadow-2xs transition cursor-pointer"
+                                title="Xóa tin nhắn ở phía mình"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -1247,8 +1948,54 @@ export default function ZaloChatView({
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Zalo Composer Box */}
-              <div className="shrink-0 px-4 pb-3 pt-2 bg-white border-t border-[#E7E2DA]">
+              {/* Zalo Composer Box with Zalo-Style Bottom Action Toolbar */}
+              <div className="shrink-0 relative px-3 sm:px-4 pb-3 pt-1.5 bg-white border-t border-[#E7E2DA]">
+                {/* Emoji Picker Popover */}
+                {showEmojiPicker && (
+                  <div className="absolute bottom-full left-3 mb-2 z-40 w-[300px] sm:w-[330px] rounded-2xl border border-[#DDD6CC] bg-white shadow-xl overflow-hidden">
+                    <div className="flex items-center justify-between px-3 py-2 border-b border-[#EFECE6] bg-[#FAF8F5]">
+                      <div className="flex items-center gap-1">
+                        {EMOJI_CATEGORIES.map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setEmojiCategory(cat.id)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                              emojiCategory === cat.id
+                                ? "bg-[#0068FF] text-white"
+                                : "text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowEmojiPicker(false)}
+                        className="p-1 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="p-2.5 grid grid-cols-8 gap-1 max-h-48 overflow-y-auto">
+                      {(
+                        EMOJI_CATEGORIES.find((c) => c.id === emojiCategory) ||
+                        EMOJI_CATEGORIES[0]
+                      ).emojis.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => insertEmoji(em)}
+                          className="w-8 h-8 rounded-lg hover:bg-sky-50 hover:scale-115 transition flex items-center justify-center text-lg cursor-pointer"
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {pendingFiles.length > 0 && (
                   <div className="flex flex-wrap gap-2 mb-2">
                     {pendingFiles.map((f) => (
@@ -1295,15 +2042,52 @@ export default function ZaloChatView({
                     }
                   }}
                 />
+                <input
+                  ref={mediaInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.length) {
+                      void handleUploadFiles(e.target.files);
+                      e.target.value = "";
+                    }
+                  }}
+                />
 
-                <div className="flex items-end gap-2">
-                  <div className="flex items-center gap-1 pb-1">
+                {/* Zalo-style Icon Toolbar Row */}
+                <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#F2EFE9]">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmojiPicker((v) => !v)}
+                      className={`p-1.5 rounded-lg transition cursor-pointer ${
+                        showEmojiPicker
+                          ? "bg-sky-100 text-[#0068FF]"
+                          : "text-stone-600 hover:bg-stone-100"
+                      }`}
+                      title="Chèn biểu cảm / Emoji"
+                    >
+                      <Smile className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uploadingFile}
+                      onClick={() => mediaInputRef.current?.click()}
+                      className="p-1.5 rounded-lg text-stone-600 hover:bg-stone-100 disabled:opacity-50 transition cursor-pointer"
+                      title="Gửi hình ảnh hoặc video"
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+
                     <button
                       type="button"
                       disabled={uploadingFile}
                       onClick={() => fileInputRef.current?.click()}
-                      className="p-2 rounded-xl border border-[#DDD6CC] bg-[#FAF8F5] hover:bg-sky-50 text-stone-700 transition cursor-pointer"
-                      title="Đính kèm ảnh, video, PDF hoặc tài liệu gửi thẳng sang Zalo"
+                      className="p-1.5 rounded-lg text-stone-600 hover:bg-stone-100 disabled:opacity-50 transition cursor-pointer"
+                      title="Đính kèm tệp PDF, Word, Excel, ZIP..."
                     >
                       {uploadingFile ? (
                         <Loader2 className="w-4 h-4 animate-spin text-[#0068FF]" />
@@ -1316,7 +2100,7 @@ export default function ZaloChatView({
                       type="button"
                       disabled={draftingAi}
                       onClick={() => void handleDraftAiReply()}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold transition cursor-pointer ml-1"
                       title="AI đọc tin nhắn gần nhất + Second Brain rồi soạn sẵn câu trả lời cho anh duyệt trước khi gửi"
                     >
                       {draftingAi ? (
@@ -1324,15 +2108,33 @@ export default function ZaloChatView({
                       ) : (
                         <Wand2 className="w-3.5 h-3.5" />
                       )}
-                      <span className="hidden sm:inline">AI gợi ý</span>
+                      <span>AI gợi ý</span>
                     </button>
                   </div>
 
+                  {/* Quick Emoji Strip */}
+                  <div className="hidden sm:flex items-center gap-0.5">
+                    {["👍", "❤️", "😂", "🙏", "🔥", "👌"].map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => insertEmoji(em)}
+                        className="w-7 h-7 rounded-lg hover:bg-stone-100 transition text-sm flex items-center justify-center cursor-pointer"
+                        title={`Chèn ${em}`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-end gap-2">
                   <textarea
                     ref={textareaRef}
                     rows={1}
                     value={composerText}
                     onChange={(e) => setComposerText(e.target.value)}
+                    onFocus={() => setShowEmojiPicker(false)}
                     onPaste={(e) => {
                       const files = e.clipboardData?.files;
                       if (files && files.length > 0) {
@@ -1348,27 +2150,39 @@ export default function ZaloChatView({
                     }}
                     placeholder={`Nhắn tin tới ${getThreadDisplayName(
                       selectedThread
-                    )}... (Enter gửi · Shift+Enter xuống dòng · Ctrl+V dán ảnh)`}
-                    className="flex-1 resize-none rounded-xl border border-[#DDD6CC] bg-[#FAF8F5] px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#0068FF] max-h-32"
+                    )}... (Enter gửi · Ctrl+V dán ảnh)`}
+                    className="flex-1 resize-none rounded-xl border border-[#DDD6CC] bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#0068FF] max-h-32"
                   />
 
-                  <button
-                    type="button"
-                    disabled={
-                      sending ||
-                      uploadingFile ||
-                      (!composerText.trim() && pendingFiles.length === 0)
-                    }
-                    onClick={() => void handleSend()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0068FF] hover:bg-blue-700 disabled:opacity-45 text-white px-4 py-2.5 text-sm font-semibold transition cursor-pointer shrink-0"
-                  >
-                    {sending ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Send className="w-4 h-4" />
-                    )}
-                    <span className="hidden sm:inline">Gửi</span>
-                  </button>
+                  {!composerText.trim() && pendingFiles.length === 0 ? (
+                    <button
+                      type="button"
+                      disabled={sending || uploadingFile}
+                      onClick={() => void handleSendQuickLike()}
+                      className="inline-flex items-center justify-center rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0068FF] px-3.5 py-2 text-base transition cursor-pointer shrink-0"
+                      title="Gửi nhanh biểu tượng Thích (👍) như Zalo"
+                    >
+                      {sending ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ThumbsUp className="w-4 h-4 fill-current" />
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={sending || uploadingFile}
+                      onClick={() => void handleSend()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#0068FF] hover:bg-blue-700 disabled:opacity-45 text-white px-4 py-2 text-sm font-semibold transition cursor-pointer shrink-0"
+                    >
+                      {sending ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      <span className="hidden sm:inline">Gửi</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </>
@@ -1376,17 +2190,39 @@ export default function ZaloChatView({
         </div>
       </div>
 
-      {/* Click-to-zoom Image Lightbox */}
-      {zoomImageUrl && (
+      {/* Click-to-zoom Image Lightbox with Download */}
+      {zoomImage && (
         <div
-          onClick={() => setZoomImageUrl(null)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-6 cursor-zoom-out"
+          onClick={() => setZoomImage(null)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-4 sm:p-6"
         >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center gap-2 mb-3"
+          >
+            <a
+              href={zoomImage.downloadUrl}
+              download={zoomImage.fileName || "zalo-image.jpg"}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0068FF] hover:bg-blue-700 text-white px-3.5 py-2 text-xs font-semibold shadow-lg transition"
+            >
+              <Download className="w-4 h-4" />
+              Tải ảnh về máy
+            </a>
+            <button
+              type="button"
+              onClick={() => setZoomImage(null)}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/15 hover:bg-white/25 text-white px-3 py-2 text-xs font-medium cursor-pointer transition"
+            >
+              <X className="w-4 h-4" />
+              Đóng
+            </button>
+          </div>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={zoomImageUrl}
-            alt="Phóng to ảnh Zalo"
-            className="max-w-full max-h-full rounded-2xl shadow-2xl"
+            src={zoomImage.src}
+            alt={zoomImage.fileName || "Phóng to ảnh Zalo"}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[82vh] rounded-2xl shadow-2xl object-contain"
           />
         </div>
       )}

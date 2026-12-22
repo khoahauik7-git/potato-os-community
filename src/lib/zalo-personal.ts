@@ -1,12 +1,15 @@
-import crypto from "node:crypto";
+﻿import crypto from "node:crypto";
 import {
   Zalo,
   LoginQRCallbackEventType,
   ThreadType,
+  Reactions,
   type API,
   type Credentials,
   type LoginQRCallbackEvent,
   type Message,
+  type Reaction,
+  type Undo,
 } from "zca-js";
 import { getDb, getSetting, getUserById, type UserRecord } from "./db";
 import { runAssistantTurn } from "./ai";
@@ -52,17 +55,40 @@ export interface ZaloPersonalThreadRecord {
   messageCount: number;
 }
 
+export interface ZaloMediaInfo {
+  kind: "image" | "video" | "file" | "voice" | "sticker";
+  url: string;
+  thumb?: string;
+  fileName?: string;
+  fileSize?: number;
+  duration?: number;
+  stickerId?: number;
+  caption?: string;
+}
+
+export interface ZaloMessageReaction {
+  key: string;
+  icon: string;
+  emoji: string;
+  userId: string;
+  userName?: string;
+}
+
 export interface ZaloPersonalMessageRecord {
   id: string;
   accountId: string;
   threadId: string;
   threadType: 0 | 1;
   msgId: string;
+  cliMsgId: string;
   senderId: string;
   senderName: string;
   isSelf: boolean;
   content: string;
   msgType: string;
+  media: ZaloMediaInfo | null;
+  reactions: ZaloMessageReaction[];
+  isRecalled: boolean;
   createdAt: string;
 }
 
@@ -291,6 +317,125 @@ export function listZaloPersonalThreads(params?: {
   return rows.map(toThreadRecord);
 }
 
+const ZALO_REACTION_MAP: Record<
+  string,
+  { icon: Reactions; emoji: string; label: string }
+> = {
+  heart: { icon: Reactions.HEART, emoji: "❤️", label: "Tim" },
+  like: { icon: Reactions.LIKE, emoji: "👍", label: "Thích" },
+  haha: { icon: Reactions.HAHA, emoji: "😂", label: "Haha" },
+  wow: { icon: Reactions.WOW, emoji: "😮", label: "Wow" },
+  cry: { icon: Reactions.CRY, emoji: "😢", label: "Buồn" },
+  angry: { icon: Reactions.ANGRY, emoji: "😠", label: "Phẫn nộ" },
+  none: { icon: Reactions.NONE, emoji: "", label: "Bỏ" },
+};
+
+const ICON_TO_REACTION: Record<string, { key: string; emoji: string }> = {
+  [Reactions.HEART]: { key: "heart", emoji: "❤️" },
+  [Reactions.LOVE]: { key: "heart", emoji: "😍" },
+  [Reactions.LOVE_YOU]: { key: "heart", emoji: "❤️" },
+  [Reactions.LIKE]: { key: "like", emoji: "👍" },
+  [Reactions.OK]: { key: "like", emoji: "👌" },
+  [Reactions.HAHA]: { key: "haha", emoji: "😂" },
+  [Reactions.BIG_LAUGH]: { key: "haha", emoji: "😆" },
+  [Reactions.TEARS_OF_JOY]: { key: "haha", emoji: "😂" },
+  [Reactions.WOW]: { key: "wow", emoji: "😮" },
+  [Reactions.SURPRISE]: { key: "wow", emoji: "😮" },
+  [Reactions.CRY]: { key: "cry", emoji: "😢" },
+  [Reactions.SAD]: { key: "cry", emoji: "😔" },
+  [Reactions.VERY_SAD]: { key: "cry", emoji: "😭" },
+  [Reactions.ANGRY]: { key: "angry", emoji: "😠" },
+  [Reactions.ANGRY_FACE]: { key: "angry", emoji: "😡" },
+  [Reactions.ROSE]: { key: "rose", emoji: "🌹" },
+  [Reactions.HANDCLAP]: { key: "clap", emoji: "👏" },
+  [Reactions.BEER]: { key: "beer", emoji: "🍻" },
+  [Reactions.THANKS]: { key: "thanks", emoji: "🙏" },
+};
+
+const stickerUrlCache = new Map<number, string>();
+
+function inferMediaFromLegacyContent(
+  content: string,
+  msgType: string
+): ZaloMediaInfo | null {
+  const txt = (content || "").trim();
+  if (!txt) return null;
+
+  const mdImg = txt.match(
+    /^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)(?:\n([\s\S]*))?$/
+  );
+  if (mdImg) {
+    const [, alt, url, cap] = mdImg;
+    return {
+      kind: "image",
+      url,
+      fileName: alt && alt !== "Hình ảnh" ? alt : undefined,
+      caption: (cap || "").trim() || undefined,
+    };
+  }
+
+  const attachMatch = txt.match(
+    /^\[Đính kèm\]\s*(?:(.+?)\s+—\s+)?(https?:\/\/[^\s<>]+)(?:\s*([\s\S]*))?$/i
+  );
+  if (attachMatch) {
+    const label = (attachMatch[1] || "").trim();
+    const url = (attachMatch[2] || "").trim();
+    const lowerUrl = url.toLowerCase();
+    const lowerType = (msgType || "").toLowerCase();
+    if (
+      lowerType.includes("photo") ||
+      lowerType.includes("img") ||
+      /\.(?:png|jpe?g|webp|gif)(?:\?|$)/i.test(lowerUrl) ||
+      /photo-[a-z0-9-]+\.zdn\.vn/i.test(lowerUrl)
+    ) {
+      return {
+        kind: "image",
+        url,
+        fileName: label || undefined,
+        caption: label && !/\.(?:png|jpe?g|webp|gif)$/i.test(label) ? label : undefined,
+      };
+    }
+    if (
+      lowerType.includes("video") ||
+      /\.(?:mp4|mov|webm|m4v)(?:\?|$)/i.test(lowerUrl)
+    ) {
+      return {
+        kind: "video",
+        url,
+        fileName: label || "video.mp4",
+      };
+    }
+    if (
+      lowerType.includes("voice") ||
+      /\.(?:m4a|aac|mp3|ogg|wav)(?:\?|$)/i.test(lowerUrl)
+    ) {
+      return {
+        kind: "voice",
+        url,
+        fileName: label || "voice.m4a",
+      };
+    }
+    const urlName = url.split("/").pop()?.split("?")[0] || "tai-lieu";
+    return {
+      kind: "file",
+      url,
+      fileName: label || decodeURIComponent(urlName),
+    };
+  }
+
+  return null;
+}
+
+function parseReactionsJson(raw?: string | null): ZaloMessageReaction[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
 export function listZaloPersonalMessages(params: {
   accountId: string;
   threadId: string;
@@ -311,27 +456,52 @@ export function listZaloPersonalMessages(params: {
     thread_id: string;
     thread_type: number;
     msg_id: string;
+    cli_msg_id?: string;
     sender_id: string;
     sender_name: string;
     is_self: number;
     content: string;
     msg_type: string;
+    media_json?: string;
+    reactions_json?: string;
+    is_recalled?: number;
     created_at: string;
   }>;
 
-  return rows.reverse().map((r) => ({
-    id: r.id,
-    accountId: r.account_id,
-    threadId: r.thread_id,
-    threadType: r.thread_type === 1 ? 1 : 0,
-    msgId: r.msg_id,
-    senderId: r.sender_id,
-    senderName: r.sender_name,
-    isSelf: r.is_self === 1,
-    content: r.content,
-    msgType: r.msg_type,
-    createdAt: r.created_at,
-  }));
+  return rows.reverse().map((r) => {
+    let media: ZaloMediaInfo | null = null;
+    if (r.media_json) {
+      try {
+        const parsed = JSON.parse(r.media_json) as ZaloMediaInfo;
+        if (parsed && parsed.kind && parsed.url) {
+          media = parsed;
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    const isRecalled = r.is_recalled === 1;
+    if (!media && !isRecalled) {
+      media = inferMediaFromLegacyContent(r.content, r.msg_type);
+    }
+    return {
+      id: r.id,
+      accountId: r.account_id,
+      threadId: r.thread_id,
+      threadType: r.thread_type === 1 ? 1 : 0,
+      msgId: r.msg_id,
+      cliMsgId: r.cli_msg_id || "",
+      senderId: r.sender_id,
+      senderName: r.sender_name,
+      isSelf: r.is_self === 1,
+      content: isRecalled ? "Tin nhắn đã được thu hồi" : r.content,
+      msgType: r.msg_type,
+      media: isRecalled ? null : media,
+      reactions: isRecalled ? [] : parseReactionsJson(r.reactions_json),
+      isRecalled,
+      createdAt: r.created_at,
+    };
+  });
 }
 
 export function setAllZaloPersonalThreadsMonitored(
@@ -597,14 +767,41 @@ export function startZaloPersonalQrLogin(accountName?: string): {
  * Live Listener, Sync & Safe Auto-Reply
  * =========================== */
 
-function extractZaloMessageText(msg: Message): { text: string; msgType: string } {
+async function resolveStickerUrl(
+  api: API | undefined,
+  stickerId: number
+): Promise<string> {
+  if (!stickerId || !Number.isFinite(stickerId)) return "";
+  const cached = stickerUrlCache.get(stickerId);
+  if (cached !== undefined) return cached;
+  if (!api) return "";
+  try {
+    const details = await api.getStickersDetail(stickerId);
+    const first = Array.isArray(details) ? details[0] : undefined;
+    const url = String(
+      first?.stickerWebpUrl || first?.stickerUrl || first?.stickerSpriteUrl || ""
+    ).trim();
+    if (url) stickerUrlCache.set(stickerId, url);
+    return url;
+  } catch {
+    return "";
+  }
+}
+
+async function extractZaloMessagePayload(
+  msg: Message,
+  api?: API
+): Promise<{ text: string; msgType: string; media: ZaloMediaInfo | null }> {
   const data = msg.data;
   const rawContent = data.content;
   const msgType = String(data.msgType || "text");
+  const lowerType = msgType.toLowerCase();
 
   if (typeof rawContent === "string") {
-    return { text: rawContent.trim(), msgType };
+    const trimmed = rawContent.trim();
+    return { text: trimmed, msgType, media: null };
   }
+
   if (rawContent && typeof rawContent === "object") {
     const obj = rawContent as Record<string, unknown>;
     const title = typeof obj.title === "string" ? obj.title.trim() : "";
@@ -612,9 +809,99 @@ function extractZaloMessageText(msg: Message): { text: string; msgType: string }
     const href = typeof obj.href === "string" ? obj.href.trim() : "";
     const thumb = typeof obj.thumb === "string" ? obj.thumb.trim() : "";
 
-    // Rich photo / image attachment -> embed markdown image so Zalo Chat UI displays it inline!
+    let parsedParams: Record<string, unknown> = {};
+    if (typeof obj.params === "string" && obj.params.trim().startsWith("{")) {
+      try {
+        parsedParams = JSON.parse(obj.params) as Record<string, unknown>;
+      } catch {
+        // ignore
+      }
+    } else if (obj.params && typeof obj.params === "object") {
+      parsedParams = obj.params as Record<string, unknown>;
+    }
+
+    // 1. Sticker
+    const stickerId = Number(
+      obj.id ?? parsedParams.id ?? parsedParams.stickerId ?? 0
+    );
+    if (lowerType.includes("sticker") || (stickerId > 0 && obj.catId !== undefined)) {
+      const stickerUrl = await resolveStickerUrl(api, stickerId);
+      if (stickerUrl) {
+        return {
+          text: "[Sticker]",
+          msgType: "sticker",
+          media: {
+            kind: "sticker",
+            url: stickerUrl,
+            stickerId,
+          },
+        };
+      }
+      return { text: "[Sticker]", msgType: "sticker", media: null };
+    }
+
+    const fileSize = Number(
+      parsedParams.fileSize ?? parsedParams.size ?? obj.fileSize ?? 0
+    );
+    const duration = Number(
+      parsedParams.duration ?? parsedParams.videoDuration ?? 0
+    );
+    const hdUrl =
+      typeof parsedParams.hdUrl === "string"
+        ? parsedParams.hdUrl.trim()
+        : typeof parsedParams.videoUrl === "string"
+        ? parsedParams.videoUrl.trim()
+        : "";
+    const mediaUrl = hdUrl || href || thumb;
+    const lowerUrl = mediaUrl.toLowerCase();
+
+    // 2. Video
     if (
-      (msgType.includes("photo") || msgType.includes("img") || /\.(?:png|jpe?g|webp|gif)(?:\?|$)/i.test(href || thumb)) &&
+      (lowerType.includes("video") ||
+        /\.(?:mp4|mov|webm|m4v)(?:\?|$)/i.test(lowerUrl)) &&
+      mediaUrl
+    ) {
+      const caption = [title, desc].filter(Boolean).join(" — ");
+      return {
+        text: caption ? `[Video] ${caption}` : "[Video]",
+        msgType: "video",
+        media: {
+          kind: "video",
+          url: mediaUrl,
+          thumb: thumb || undefined,
+          fileName: title || "zalo-video.mp4",
+          fileSize: fileSize > 0 ? fileSize : undefined,
+          duration: duration > 0 ? duration : undefined,
+          caption: caption || undefined,
+        },
+      };
+    }
+
+    // 3. Voice / Audio
+    if (
+      (lowerType.includes("voice") ||
+        /\.(?:m4a|aac|mp3|ogg|wav)(?:\?|$)/i.test(lowerUrl)) &&
+      mediaUrl
+    ) {
+      return {
+        text: "[Tin nhắn thoại]",
+        msgType: "voice",
+        media: {
+          kind: "voice",
+          url: mediaUrl,
+          fileName: title || "tin-nhan-thoai.m4a",
+          duration: duration > 0 ? duration : undefined,
+        },
+      };
+    }
+
+    // 4. Photo / Image / GIF
+    if (
+      (lowerType.includes("photo") ||
+        lowerType.includes("img") ||
+        lowerType.includes("gif") ||
+        /\.(?:png|jpe?g|webp|gif)(?:\?|$)/i.test(lowerUrl) ||
+        /photo-[a-z0-9-]+\.zdn\.vn/i.test(lowerUrl)) &&
       (href || thumb)
     ) {
       const imgUrl = href || thumb;
@@ -622,21 +909,67 @@ function extractZaloMessageText(msg: Message): { text: string; msgType: string }
       return {
         text: caption ? `![${caption}](${imgUrl})\n${caption}` : `![Hình ảnh](${imgUrl})`,
         msgType: "image",
+        media: {
+          kind: "image",
+          url: imgUrl,
+          thumb: thumb || undefined,
+          fileName:
+            typeof parsedParams.fileName === "string"
+              ? parsedParams.fileName
+              : undefined,
+          fileSize: fileSize > 0 ? fileSize : undefined,
+          caption: caption || undefined,
+        },
       };
     }
 
+    // 5. File attachment (PDF, Word, Excel, ZIP, etc.)
+    if (
+      (lowerType.includes("file") ||
+        lowerType.includes("share.file") ||
+        /\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|csv|txt|json)(?:\?|$)/i.test(
+          `${title} ${href}`
+        )) &&
+      href
+    ) {
+      const urlName = href.split("/").pop()?.split("?")[0] || "tep-dinh-kem";
+      const fileName =
+        title ||
+        (typeof parsedParams.fileName === "string" ? parsedParams.fileName : "") ||
+        decodeURIComponent(urlName);
+      return {
+        text: `[Tệp: ${fileName}] ${href}`,
+        msgType: "file",
+        media: {
+          kind: "file",
+          url: href,
+          fileName,
+          fileSize: fileSize > 0 ? fileSize : undefined,
+          caption: desc || undefined,
+        },
+      };
+    }
+
+    // 6. Link / Generic attachment
     const combined = [title, desc, href].filter(Boolean).join(" — ");
     if (combined) {
-      return { text: `[Đính kèm] ${combined}`, msgType };
+      return { text: `[Đính kèm] ${combined}`, msgType, media: null };
     }
   }
-  if (msgType.includes("sticker")) return { text: "[Sticker]", msgType: "sticker" };
-  if (msgType.includes("photo") || msgType.includes("img")) {
-    return { text: "[Hình ảnh]", msgType: "image" };
+
+  if (lowerType.includes("sticker")) {
+    return { text: "[Sticker]", msgType: "sticker", media: null };
   }
-  if (msgType.includes("voice")) return { text: "[Tin nhắn thoại]", msgType: "voice" };
-  if (msgType.includes("video")) return { text: "[Video]", msgType: "video" };
-  return { text: "", msgType };
+  if (lowerType.includes("photo") || lowerType.includes("img")) {
+    return { text: "[Hình ảnh]", msgType: "image", media: null };
+  }
+  if (lowerType.includes("voice")) {
+    return { text: "[Tin nhắn thoại]", msgType: "voice", media: null };
+  }
+  if (lowerType.includes("video")) {
+    return { text: "[Video]", msgType: "video", media: null };
+  }
+  return { text: "", msgType, media: null };
 }
 
 function upsertThreadFromMessage(params: {
@@ -700,13 +1033,14 @@ async function processZaloPersonalIncoming(
   msg: Message,
   isOldHistory: boolean
 ): Promise<void> {
-  const { text, msgType } = extractZaloMessageText(msg);
+  const { text, msgType, media } = await extractZaloMessagePayload(msg, handle.api);
   if (!text) return;
 
   const threadId = String(msg.threadId || "").trim();
   if (!threadId) return;
   const threadType: 0 | 1 = msg.type === ThreadType.Group ? 1 : 0;
   const msgId = String(msg.data.msgId || msg.data.cliMsgId || "");
+  const cliMsgId = String(msg.data.cliMsgId || "");
   const senderId = String(msg.data.uidFrom || "");
   const senderName =
     String(msg.data.dName || "").trim() ||
@@ -715,35 +1049,67 @@ async function processZaloPersonalIncoming(
   const msgIso = Number.isFinite(tsNum) && tsNum > 1_000_000_000
     ? new Date(tsNum < 10_000_000_000 ? tsNum * 1000 : tsNum).toISOString()
     : new Date().toISOString();
+  const mediaJson = media ? JSON.stringify(media) : "";
 
   const db = getDb();
-  // Deduplicate by msg_id (or recent self-sent optimistic message saved within 15s)
+  // Deduplicate by msg_id (and enrich cli_msg_id / media_json if missing!)
   if (msgId) {
     const dup = db
       .prepare(
-        `SELECT id FROM zalo_personal_messages WHERE account_id = ? AND msg_id = ? LIMIT 1`
+        `SELECT id, cli_msg_id, media_json FROM zalo_personal_messages WHERE account_id = ? AND msg_id = ? LIMIT 1`
       )
-      .get(handle.accountId, msgId);
-    if (dup) return;
+      .get(handle.accountId, msgId) as
+      | { id: string; cli_msg_id?: string; media_json?: string }
+      | undefined;
+    if (dup) {
+      if ((cliMsgId && !dup.cli_msg_id) || (mediaJson && !dup.media_json)) {
+        db.prepare(
+          `UPDATE zalo_personal_messages
+           SET cli_msg_id = CASE WHEN cli_msg_id = '' THEN ? ELSE cli_msg_id END,
+               media_json = CASE WHEN media_json = '' THEN ? ELSE media_json END
+           WHERE id = ?`
+        ).run(cliMsgId, mediaJson, dup.id);
+      }
+      return;
+    }
   }
   if (msg.isSelf) {
-    const cutoffIso = new Date(Date.now() - 15_000).toISOString();
+    const cutoffIso = new Date(Date.now() - 20_000).toISOString();
     const recentSelf = db
       .prepare(
         `SELECT id FROM zalo_personal_messages
-         WHERE account_id = ? AND thread_id = ? AND is_self = 1 AND content = ? AND created_at >= ?
+         WHERE account_id = ? AND thread_id = ? AND is_self = 1
+           AND (content = ? OR (msg_id = '' AND media_json = '' AND created_at >= ?))
+           AND created_at >= ?
+         ORDER BY created_at DESC
          LIMIT 1`
       )
-      .get(handle.accountId, threadId, text.slice(0, 4000), cutoffIso) as
-      | { id: string }
-      | undefined;
+      .get(
+        handle.accountId,
+        threadId,
+        text.slice(0, 4000),
+        cutoffIso,
+        cutoffIso
+      ) as { id: string } | undefined;
     if (recentSelf) {
-      if (msgId) {
-        db.prepare(`UPDATE zalo_personal_messages SET msg_id = ? WHERE id = ?`).run(
-          msgId,
-          recentSelf.id
-        );
-      }
+      db.prepare(
+        `UPDATE zalo_personal_messages
+         SET msg_id = CASE WHEN ? != '' THEN ? ELSE msg_id END,
+             cli_msg_id = CASE WHEN ? != '' THEN ? ELSE cli_msg_id END,
+             media_json = CASE WHEN ? != '' THEN ? ELSE media_json END,
+             content = CASE WHEN ? != '' THEN ? ELSE content END
+         WHERE id = ?`
+      ).run(
+        msgId,
+        msgId,
+        cliMsgId,
+        cliMsgId,
+        mediaJson,
+        mediaJson,
+        media ? text.slice(0, 4000) : "",
+        text.slice(0, 4000),
+        recentSelf.id
+      );
       return;
     }
   }
@@ -755,7 +1121,20 @@ async function processZaloPersonalIncoming(
       ? `Zalo ${threadId.slice(-6)}`
       : senderName;
 
-  const previewClean = text.startsWith("![") ? "[Hình ảnh]" : text;
+  const previewClean =
+    media?.kind === "image"
+      ? "[Hình ảnh]"
+      : media?.kind === "video"
+      ? "[Video]"
+      : media?.kind === "file"
+      ? `[Tệp] ${media.fileName || ""}`
+      : media?.kind === "voice"
+      ? "[Tin nhắn thoại]"
+      : media?.kind === "sticker"
+      ? "[Sticker]"
+      : text.startsWith("![")
+      ? "[Hình ảnh]"
+      : text;
   const threadRow = upsertThreadFromMessage({
     accountId: handle.accountId,
     threadId,
@@ -771,19 +1150,21 @@ async function processZaloPersonalIncoming(
   const rowId = `zpm-${crypto.randomBytes(6).toString("hex")}`;
   db.prepare(
     `INSERT INTO zalo_personal_messages
-      (id, account_id, thread_id, thread_type, msg_id, sender_id, sender_name, is_self, content, msg_type, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, account_id, thread_id, thread_type, msg_id, cli_msg_id, sender_id, sender_name, is_self, content, msg_type, media_json, reactions_json, is_recalled, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 0, ?)`
   ).run(
     rowId,
     handle.accountId,
     threadId,
     threadType,
     msgId,
+    cliMsgId,
     senderId,
     senderName,
     msg.isSelf ? 1 : 0,
     text.slice(0, 4000),
     msgType,
+    mediaJson,
     msgIso
   );
 
@@ -989,7 +1370,294 @@ function attachLiveApi(
     void processZaloPersonalIncoming(handle, m, false).catch(() => undefined);
   });
 
+  api.listener.on("reaction", (r: Reaction) => {
+    try {
+      applyIncomingZaloReaction(accountId, r);
+    } catch {
+      // non-fatal
+    }
+  });
+
+  api.listener.on("old_reactions", (list: Reaction[]) => {
+    for (const r of list || []) {
+      try {
+        applyIncomingZaloReaction(accountId, r);
+      } catch {
+        // non-fatal
+      }
+    }
+  });
+
+  api.listener.on("undo", (u: Undo) => {
+    try {
+      applyIncomingZaloUndo(accountId, u);
+    } catch {
+      // non-fatal
+    }
+  });
+
   api.listener.start({ retryOnClose: true });
+}
+
+function applyIncomingZaloReaction(accountId: string, r: Reaction): void {
+  const db = getDb();
+  const rIcon = String(r.data?.content?.rIcon || "");
+  const uidFrom = String(r.data?.uidFrom || "");
+  const dName = String(r.data?.dName || "").trim();
+  const targets = Array.isArray(r.data?.content?.rMsg)
+    ? r.data.content.rMsg
+    : [];
+
+  for (const t of targets) {
+    const gMsgId = String(t.gMsgID || "");
+    const cMsgId = String(t.cMsgID || "");
+    if (!gMsgId && !cMsgId) continue;
+
+    const row = db
+      .prepare(
+        `SELECT id, reactions_json FROM zalo_personal_messages
+         WHERE account_id = ? AND (
+           (msg_id != '' AND msg_id = ?) OR (cli_msg_id != '' AND cli_msg_id = ?)
+         )
+         LIMIT 1`
+      )
+      .get(accountId, gMsgId, cMsgId) as
+      | { id: string; reactions_json?: string }
+      | undefined;
+    if (!row) continue;
+
+    const list = parseReactionsJson(row.reactions_json).filter(
+      (x) => x.userId !== uidFrom
+    );
+    if (rIcon && rIcon !== Reactions.NONE) {
+      const mapped = ICON_TO_REACTION[rIcon] || {
+        key: "like",
+        emoji: rIcon.length <= 4 ? rIcon : "👍",
+      };
+      list.push({
+        key: mapped.key,
+        icon: rIcon,
+        emoji: mapped.emoji,
+        userId: uidFrom,
+        userName: dName || undefined,
+      });
+    }
+    db.prepare(
+      `UPDATE zalo_personal_messages SET reactions_json = ? WHERE id = ?`
+    ).run(JSON.stringify(list), row.id);
+  }
+}
+
+function applyIncomingZaloUndo(accountId: string, u: Undo): void {
+  const db = getDb();
+  const gMsgId = String(u.data?.content?.globalMsgId || u.data?.msgId || "");
+  const cMsgId = String(u.data?.content?.cliMsgId || u.data?.cliMsgId || "");
+  if (!gMsgId && !cMsgId) return;
+
+  db.prepare(
+    `UPDATE zalo_personal_messages
+     SET is_recalled = 1, content = 'Tin nhắn đã được thu hồi', media_json = '', reactions_json = '[]'
+     WHERE account_id = ? AND (
+       (msg_id != '' AND msg_id = ?) OR (cli_msg_id != '' AND cli_msg_id = ?)
+     )`
+  ).run(accountId, gMsgId, cMsgId);
+}
+
+export async function reactToZaloMessage(params: {
+  accountId: string;
+  messageId: string;
+  reactionKey: string;
+}): Promise<{ ok: boolean; reactions: ZaloMessageReaction[] }> {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, thread_id, thread_type, msg_id, cli_msg_id, reactions_json
+       FROM zalo_personal_messages
+       WHERE id = ? AND account_id = ?
+       LIMIT 1`
+    )
+    .get(params.messageId, params.accountId) as
+    | {
+        id: string;
+        thread_id: string;
+        thread_type: number;
+        msg_id: string;
+        cli_msg_id: string;
+        reactions_json: string;
+      }
+    | undefined;
+  if (!row) {
+    throw new Error("Không tìm thấy tin nhắn để thả cảm xúc.");
+  }
+
+  const rt = getRuntime();
+  let live = rt.liveAccounts.get(params.accountId);
+  if (!live || !live.connected) {
+    const conn = await connectSavedZaloPersonalAccount(params.accountId);
+    if (conn.ok) live = rt.liveAccounts.get(params.accountId);
+  }
+  if (!live || !live.connected) {
+    throw new Error("Tài khoản Zalo Cá Nhân hiện chưa kết nối Live.");
+  }
+
+  const spec = ZALO_REACTION_MAP[params.reactionKey] || ZALO_REACTION_MAP.like;
+  const targetType = row.thread_type === 1 ? ThreadType.Group : ThreadType.User;
+  const msgId = String(row.msg_id || "").trim();
+  const cliMsgId = String(row.cli_msg_id || row.msg_id || "").trim();
+
+  if (!msgId) {
+    throw new Error(
+      "Tin nhắn này chưa đồng bộ mã định danh từ Zalo (chờ 1–2 giây rồi thử lại nhé)."
+    );
+  }
+
+  await live.api.addReaction(spec.icon, {
+    data: { msgId, cliMsgId },
+    threadId: row.thread_id,
+    type: targetType,
+  });
+
+  const list = parseReactionsJson(row.reactions_json).filter(
+    (x) => x.userId !== live!.ownId
+  );
+  if (params.reactionKey !== "none" && spec.emoji) {
+    list.push({
+      key: params.reactionKey,
+      icon: spec.icon,
+      emoji: spec.emoji,
+      userId: live.ownId,
+      userName: live.displayName || "Bạn",
+    });
+  }
+  db.prepare(
+    `UPDATE zalo_personal_messages SET reactions_json = ? WHERE id = ?`
+  ).run(JSON.stringify(list), row.id);
+
+  return { ok: true, reactions: list };
+}
+
+export async function recallZaloMessage(params: {
+  accountId: string;
+  messageId: string;
+}): Promise<{ ok: boolean }> {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, thread_id, thread_type, msg_id, cli_msg_id, is_self
+       FROM zalo_personal_messages
+       WHERE id = ? AND account_id = ?
+       LIMIT 1`
+    )
+    .get(params.messageId, params.accountId) as
+    | {
+        id: string;
+        thread_id: string;
+        thread_type: number;
+        msg_id: string;
+        cli_msg_id: string;
+        is_self: number;
+      }
+    | undefined;
+  if (!row) {
+    throw new Error("Không tìm thấy tin nhắn cần thu hồi.");
+  }
+  if (row.is_self !== 1) {
+    throw new Error("Chỉ có thể thu hồi tin nhắn do chính mình gửi.");
+  }
+
+  const rt = getRuntime();
+  let live = rt.liveAccounts.get(params.accountId);
+  if (!live || !live.connected) {
+    const conn = await connectSavedZaloPersonalAccount(params.accountId);
+    if (conn.ok) live = rt.liveAccounts.get(params.accountId);
+  }
+  if (!live || !live.connected) {
+    throw new Error("Tài khoản Zalo Cá Nhân hiện chưa kết nối Live.");
+  }
+
+  const msgId = String(row.msg_id || "").trim();
+  const cliMsgId = String(row.cli_msg_id || row.msg_id || "").trim();
+  if (!msgId) {
+    throw new Error(
+      "Tin nhắn này chưa đồng bộ xong mã Zalo — anh đợi 1–2 giây rồi bấm Thu hồi lại nhé."
+    );
+  }
+
+  const targetType = row.thread_type === 1 ? ThreadType.Group : ThreadType.User;
+  await live.api.undo({ msgId, cliMsgId }, row.thread_id, targetType);
+
+  db.prepare(
+    `UPDATE zalo_personal_messages
+     SET is_recalled = 1, content = 'Tin nhắn đã được thu hồi', media_json = '', reactions_json = '[]'
+     WHERE id = ?`
+  ).run(row.id);
+
+  return { ok: true };
+}
+
+export async function deleteZaloMessage(params: {
+  accountId: string;
+  messageId: string;
+  onlyMe?: boolean;
+}): Promise<{ ok: boolean; remoteDeleted: boolean }> {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, thread_id, thread_type, msg_id, cli_msg_id, sender_id
+       FROM zalo_personal_messages
+       WHERE id = ? AND account_id = ?
+       LIMIT 1`
+    )
+    .get(params.messageId, params.accountId) as
+    | {
+        id: string;
+        thread_id: string;
+        thread_type: number;
+        msg_id: string;
+        cli_msg_id: string;
+        sender_id: string;
+      }
+    | undefined;
+  if (!row) {
+    throw new Error("Không tìm thấy tin nhắn cần xóa.");
+  }
+
+  let remoteDeleted = false;
+  const msgId = String(row.msg_id || "").trim();
+  const cliMsgId = String(row.cli_msg_id || row.msg_id || "").trim();
+
+  if (msgId) {
+    try {
+      const rt = getRuntime();
+      let live = rt.liveAccounts.get(params.accountId);
+      if (!live || !live.connected) {
+        const conn = await connectSavedZaloPersonalAccount(params.accountId);
+        if (conn.ok) live = rt.liveAccounts.get(params.accountId);
+      }
+      if (live && live.connected) {
+        const targetType =
+          row.thread_type === 1 ? ThreadType.Group : ThreadType.User;
+        await live.api.deleteMessage(
+          {
+            data: {
+              msgId,
+              cliMsgId,
+              uidFrom: row.sender_id || live.ownId,
+            },
+            threadId: row.thread_id,
+            type: targetType,
+          },
+          params.onlyMe ?? true
+        );
+        remoteDeleted = true;
+      }
+    } catch {
+      // Still delete locally if remote deleteMessage returns unsupported for old message
+    }
+  }
+
+  db.prepare(`DELETE FROM zalo_personal_messages WHERE id = ?`).run(row.id);
+  return { ok: true, remoteDeleted };
 }
 
 export async function connectSavedZaloPersonalAccount(
@@ -1373,13 +2041,13 @@ export async function summarizeZaloThread(params: {
     modelId,
     useWorkingMemory: false,
     history: [],
-    userMessage: `Hãy tóm tắt ngắn gọn, súc tích cho bạn (Founder) tình hình ${
+    userMessage: `Hãy tóm tắt ngắn gọn, súc tích cho Founder / chủ workspace tình hình ${
       threadRow.thread_type === 1 ? "nhóm Zalo" : "cuộc chat Zalo"
     } "${threadRow.title}" dựa trên ${msgs.length} tin nhắn gần nhất dưới đây.
 
 Trình bày rõ 3 mục:
 1. **Điểm chính đang trao đổi** (3-5 gạch đầu dòng ngắn gọn)
-2. **Câu hỏi / vấn đề cần bạn chú ý hoặc chốt** (nếu có)
+2. **Câu hỏi / vấn đề cần Founder chú ý hoặc chốt** (nếu có)
 3. **Đề xuất đầu việc cần giao** (nếu có)
 
 === NHẬT KÝ TIN NHẮN ZALO ===
@@ -1666,29 +2334,48 @@ export async function syncZaloPhoneHistory(
 
     for (const sm of conv.messages || []) {
       const msgId = String(sm.msgId && sm.msgId !== "0" ? sm.msgId : sm.cliMsgId || "");
+      const cliMsgId = String(sm.cliMsgId || "");
       const rawTxt = String(sm.content || "").trim();
       if (!rawTxt) continue;
-      let displayTxt = rawTxt;
+      let parsedContent: unknown = rawTxt;
       if (rawTxt.startsWith("{") && rawTxt.endsWith("}")) {
         try {
-          const parsed = JSON.parse(rawTxt) as Record<string, unknown>;
-          const href = typeof parsed.href === "string" ? parsed.href : "";
-          const thumb = typeof parsed.thumb === "string" ? parsed.thumb : "";
-          const title = typeof parsed.title === "string" ? parsed.title : "";
-          if (href || thumb) {
-            displayTxt = title ? `![${title}](${href || thumb})\n${title}` : `![Hình ảnh](${href || thumb})`;
-          } else if (title) {
-            displayTxt = `[Đính kèm] ${title}`;
-          }
+          parsedContent = JSON.parse(rawTxt);
         } catch {
-          // keep raw
+          parsedContent = rawTxt;
         }
       }
+      const extracted = await extractZaloMessagePayload(
+        {
+          type: conv.type,
+          threadId,
+          isSelf: Boolean(sm.uidFrom && String(sm.uidFrom) === live.ownId),
+          data: {
+            content: parsedContent,
+            msgType: String(sm.msgType || "text"),
+          },
+        } as unknown as Message,
+        live.api
+      );
+      const displayTxt = extracted.text || rawTxt;
+      const mediaJson = extracted.media ? JSON.stringify(extracted.media) : "";
       if (msgId) {
         const dup = db
-          .prepare(`SELECT id FROM zalo_personal_messages WHERE account_id = ? AND msg_id = ? LIMIT 1`)
-          .get(accountId, msgId);
-        if (dup) continue;
+          .prepare(`SELECT id, cli_msg_id, media_json FROM zalo_personal_messages WHERE account_id = ? AND msg_id = ? LIMIT 1`)
+          .get(accountId, msgId) as
+          | { id: string; cli_msg_id?: string; media_json?: string }
+          | undefined;
+        if (dup) {
+          if ((cliMsgId && !dup.cli_msg_id) || (mediaJson && !dup.media_json)) {
+            db.prepare(
+              `UPDATE zalo_personal_messages
+               SET cli_msg_id = CASE WHEN cli_msg_id = '' THEN ? ELSE cli_msg_id END,
+                   media_json = CASE WHEN media_json = '' THEN ? ELSE media_json END
+               WHERE id = ?`
+            ).run(cliMsgId, mediaJson, dup.id);
+          }
+          continue;
+        }
       }
       const uidFrom = String(sm.uidFrom || "");
       const isSelf = Boolean(uidFrom && uidFrom === live.ownId);
@@ -1704,19 +2391,21 @@ export async function syncZaloPhoneHistory(
 
       db.prepare(
         `INSERT INTO zalo_personal_messages
-          (id, account_id, thread_id, thread_type, msg_id, sender_id, sender_name, is_self, content, msg_type, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (id, account_id, thread_id, thread_type, msg_id, cli_msg_id, sender_id, sender_name, is_self, content, msg_type, media_json, reactions_json, is_recalled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 0, ?)`
       ).run(
         `zpm-${crypto.randomBytes(6).toString("hex")}`,
         accountId,
         threadId,
         threadType,
         msgId,
+        cliMsgId,
         uidFrom,
         senderName,
         isSelf ? 1 : 0,
         displayTxt.slice(0, 4000),
-        String(sm.msgType || "text"),
+        extracted.msgType || String(sm.msgType || "text"),
+        mediaJson,
         msgIso
       );
       messagesSynced++;
@@ -1877,7 +2566,7 @@ export async function sendLocalFileViaZaloPersonal(params: {
 
 /**
  * Helper for Bot Potato OS (Zalo Bot) & Telegram Bot:
- * Lets bạn type "/nhom" or "/tomtat <tên nhóm>" on his phone to get live digests of monitored Zalo groups!
+ * Lets the owner type "/nhom" or "/tomtat <tên nhóm>" on his phone to get live digests of monitored Zalo groups!
  */
 export async function buildZaloGroupsDigestForBot(query?: string): Promise<string> {
   const accounts = listZaloPersonalAccounts();
