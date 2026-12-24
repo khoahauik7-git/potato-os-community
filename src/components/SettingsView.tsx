@@ -23,6 +23,8 @@ import SystemUpdaterCard from "./SystemUpdaterCard";
 interface SettingsPayload {
   cliStatus: {
     codexInstalled: boolean;
+    codexAuthFound?: boolean;
+    codexInstallCmd?: string;
     claudeInstalled: boolean;
     agyInstalled: boolean;
     agyInstallCmd: string;
@@ -308,6 +310,10 @@ export default function SettingsView({
                   <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                     <CheckCircle2 className="w-3 h-3" /> Đã cài
                   </span>
+                ) : data?.cliStatus.codexAuthFound ? (
+                  <span className="text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                    Đã đăng nhập · Thiếu CLI
+                  </span>
                 ) : (
                   <span className="text-[10px] text-stone-500 bg-stone-100 px-2 py-0.5 rounded-full">
                     Chưa cài
@@ -318,6 +324,20 @@ export default function SettingsView({
                 Gọi trực tiếp gói ChatGPT/Codex trên máy. Đổi tài khoản là tự
                 nhận ngay.
               </p>
+              {!data?.cliStatus.codexInstalled && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-2 text-[11px] text-amber-900 space-y-1">
+                  <div>
+                    {data?.cliStatus.codexAuthFound
+                      ? "Đã thấy phiên đăng nhập Codex trên máy! Chỉ cần cài Codex CLI 1 lần là Potato OS tự nhận:"
+                      : "Mở PowerShell/Terminal chạy 2 lệnh sau để cài & đăng nhập Codex:"}
+                  </div>
+                  <code className="block font-mono text-[10.5px] bg-white/90 border border-amber-200 rounded px-2 py-1 select-all text-stone-800">
+                    {data?.cliStatus.codexAuthFound
+                      ? data?.cliStatus.codexInstallCmd || "npm i -g @openai/codex"
+                      : "npm i -g @openai/codex && codex login"}
+                  </code>
+                </div>
+              )}
               <input
                 type="text"
                 value={codexCliModel}

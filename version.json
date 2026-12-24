@@ -1,9 +1,9 @@
 {
   "name": "Potato OS",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "channel": "public",
   "branch": "main",
   "repoUrl": "https://github.com/khoahauik7-git/potato-os-community.git",
   "releasedAt": "2026-12-24",
-  "releaseNotes": "v1.1.4: Sửa lỗi thu hồi tin nhắn Zalo (tự khôi phục cliMsgId & hỗ trợ cả ID chuỗi/số), thêm bảng xem chi tiết ai đã thả cảm xúc kèm avatar & tên thật, và sửa proxy ảnh/file Zalo hỗ trợ đầy đủ CDN dlfl.vn/zdn.vn kèm tự động chuyển dự phòng khi xem ảnh người khác gửi."
+  "releaseNotes": "v1.1.5: Tự động nhận diện Codex từ App Codex Desktop, extension VS Code/Cursor/Antigravity/Windsurf và pnpm/volta/bun/cargo/scoop; hiện hướng dẫn cài 1 lệnh nếu máy mới chỉ đăng nhập Codex mà chưa có CLI."
 }

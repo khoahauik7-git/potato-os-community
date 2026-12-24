@@ -63,6 +63,8 @@ export interface ChatTurnResult {
 
 export interface LocalCliStatus {
   codexInstalled: boolean;
+  codexAuthFound: boolean;
+  codexInstallCmd: string;
   claudeInstalled: boolean;
   agyInstalled: boolean;
   agyInstallCmd: string;
@@ -155,12 +157,38 @@ export function getAgyInstallCommand(): string {
 
 function resolveBinary(baseName: string): string | null {
   const isWin = process.platform === "win32";
+  const home = os.homedir();
   const candidates = isWin ? [`${baseName}.exe`, `${baseName}.cmd`, baseName] : [baseName];
 
-  // Check common npm global dir on Windows explicitly in case PATH differs
-  if (isWin && process.env.APPDATA) {
-    const npmCmd = path.join(process.env.APPDATA, "npm", `${baseName}.cmd`);
-    if (fs.existsSync(npmCmd)) return npmCmd;
+  // Check common package-manager global bin dirs explicitly in case PATH differs
+  const commonDirs = isWin
+    ? [
+        process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : "",
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "pnpm") : "",
+        path.join(home, ".volta", "bin"),
+        path.join(home, ".bun", "bin"),
+        path.join(home, ".cargo", "bin"),
+        path.join(home, "scoop", "shims"),
+        path.join(home, ".local", "bin"),
+      ].filter(Boolean)
+    : [
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        path.join(home, ".volta", "bin"),
+        path.join(home, ".bun", "bin"),
+        path.join(home, ".cargo", "bin"),
+        path.join(home, ".local", "bin"),
+      ];
+
+  for (const dir of commonDirs) {
+    for (const bin of candidates) {
+      const full = path.join(dir, bin);
+      try {
+        if (fs.existsSync(full)) return full;
+      } catch {
+        // ignore
+      }
+    }
   }
 
   for (const bin of candidates) {
@@ -172,6 +200,74 @@ function resolveBinary(baseName: string): string | null {
       return check.stdout.trim().split(/\r?\n/)[0].trim();
     }
   }
+  return null;
+}
+
+export function resolveCodexBinary(): string | null {
+  const envBin = (process.env.POTATO_CODEX_BIN || "").trim();
+  if (envBin && fs.existsSync(envBin)) return envBin;
+
+  const fromStd = resolveBinary("codex");
+  if (fromStd) return fromStd;
+
+  const isWin = process.platform === "win32";
+  const home = os.homedir();
+  const localApp = process.env.LOCALAPPDATA || "";
+  const binName = isWin ? "codex.exe" : "codex";
+
+  // 1. Check Codex Desktop App locations (Windows / macOS)
+  const desktopPaths = isWin
+    ? [
+        path.join(localApp, "Programs", "Codex", "resources", "codex.exe"),
+        path.join(localApp, "Programs", "Codex", "bin", "codex.exe"),
+        path.join(localApp, "Programs", "Codex", "codex.exe"),
+        path.join(localApp, "OpenAI", "Codex", "codex.exe"),
+      ]
+    : [
+        "/Applications/Codex.app/Contents/Resources/codex",
+        path.join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+      ];
+  for (const p of desktopPaths) {
+    try {
+      if (p && fs.existsSync(p)) return p;
+    } catch {
+      // ignore
+    }
+  }
+
+  // 2. Check VS Code / Antigravity / Cursor / Windsurf OpenAI Codex extension bundled binary!
+  const extRoots = [
+    path.join(home, ".vscode", "extensions"),
+    path.join(home, ".antigravity", "extensions"),
+    path.join(home, ".cursor", "extensions"),
+    path.join(home, ".windsurf", "extensions"),
+    path.join(home, ".vscode-insiders", "extensions"),
+  ];
+  const archSubdirs = isWin
+    ? ["windows-x86_64", "windows-arm64", "win32-x64", "win32-arm64"]
+    : process.platform === "darwin"
+    ? ["macos-aarch64", "macos-x86_64", "darwin-arm64", "darwin-x64"]
+    : ["linux-x86_64", "linux-aarch64", "linux-x64"];
+
+  for (const root of extRoots) {
+    try {
+      if (!fs.existsSync(root)) continue;
+      const entries = fs
+        .readdirSync(root)
+        .filter((name) => name.toLowerCase().startsWith("openai.chatgpt-"))
+        .sort()
+        .reverse(); // newest version first
+      for (const dir of entries) {
+        for (const sub of archSubdirs) {
+          const candidate = path.join(root, dir, "bin", sub, binName);
+          if (fs.existsSync(candidate)) return candidate;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   return null;
 }
 
@@ -431,7 +527,9 @@ export function listAgyModels(force = false): AgyModelEntry[] {
 export function detectLocalClis(): LocalCliStatus {
   const museDir = resolveMuseDir();
   return {
-    codexInstalled: Boolean(resolveBinary("codex")),
+    codexInstalled: Boolean(resolveCodexBinary()),
+    codexAuthFound: hasChatGptCodexAuth(),
+    codexInstallCmd: "npm i -g @openai/codex",
     claudeInstalled: Boolean(resolveBinary("claude")),
     agyInstalled: Boolean(resolveAgyBinary()),
     agyInstallCmd: getAgyInstallCommand(),
@@ -531,7 +629,7 @@ async function callCodexCli(
   reasoningEffort?: string,
   imagePaths: string[] = []
 ): Promise<string> {
-  const bin = resolveBinary("codex");
+  const bin = resolveCodexBinary();
   if (!bin) {
     throw new Error(
       "Không tìm thấy Codex CLI trên máy. Hãy kiểm tra cài đặt hoặc chọn model API khác."
