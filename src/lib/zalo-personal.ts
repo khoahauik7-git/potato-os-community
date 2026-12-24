@@ -72,6 +72,7 @@ export interface ZaloMessageReaction {
   emoji: string;
   userId: string;
   userName?: string;
+  userAvatar?: string;
 }
 
 export interface ZaloPersonalMessageRecord {
@@ -170,6 +171,7 @@ interface ZaloPersonalRuntime {
   qrSessions: Map<string, ZaloQrSessionState>;
   eventListeners: Set<(ev: ZaloLiveEvent) => void>;
   userAvatarCache: Map<string, string>;
+  userNameCache: Map<string, string>;
   avatarLookupTried: Set<string>;
   booted: boolean;
 }
@@ -190,6 +192,7 @@ function getRuntime(): ZaloPersonalRuntime {
       qrSessions: new Map(),
       eventListeners: new Set(),
       userAvatarCache: new Map(),
+      userNameCache: new Map(),
       avatarLookupTried: new Set(),
       booted: false,
     };
@@ -197,6 +200,7 @@ function getRuntime(): ZaloPersonalRuntime {
   const rt = globalThis.__potatoZaloPersonalRuntime;
   if (!rt.eventListeners) rt.eventListeners = new Set();
   if (!rt.userAvatarCache) rt.userAvatarCache = new Map();
+  if (!rt.userNameCache) rt.userNameCache = new Map();
   if (!rt.avatarLookupTried) rt.avatarLookupTried = new Set();
   return rt;
 }
@@ -257,6 +261,11 @@ function prefetchMissingZaloAvatars(
       for (const [k, v] of Object.entries(changed)) {
         const cleanId = k.split("_")[0];
         const avt = String(v?.avatar || "").trim();
+        const uname = String(v?.displayName || v?.zaloName || "").trim();
+        if (cleanId && uname) {
+          rt.userNameCache.set(cleanId, uname);
+          updated++;
+        }
         if (cleanId && avt) {
           rt.userAvatarCache.set(cleanId, avt);
           updated++;
@@ -459,14 +468,14 @@ function inferMediaFromLegacyContent(
   if (!txt) return null;
 
   const mdImg = txt.match(
-    /^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)(?:\n([\s\S]*))?$/
+    /^!\[([\s\S]*?)\]\((https?:\/\/[^)\s]+)\)(?:\n([\s\S]*))?$/
   );
   if (mdImg) {
     const [, alt, url, cap] = mdImg;
     return {
       kind: "image",
       url,
-      fileName: alt && alt !== "Hình ảnh" ? alt : undefined,
+      fileName: alt && alt !== "Hình ảnh" ? alt.slice(0, 120) : undefined,
       caption: (cap || "").trim() || undefined,
     };
   }
@@ -483,7 +492,7 @@ function inferMediaFromLegacyContent(
       lowerType.includes("photo") ||
       lowerType.includes("img") ||
       /\.(?:png|jpe?g|webp|gif)(?:\?|$)/i.test(lowerUrl) ||
-      /photo-[a-z0-9-]+\.zdn\.vn/i.test(lowerUrl)
+      /photo-[a-z0-9-]+\.(?:zdn|zadn)\.vn/i.test(lowerUrl)
     ) {
       return {
         kind: "image",
@@ -566,38 +575,77 @@ export function listZaloPersonalMessages(params: {
     created_at: string;
   }>;
 
-  // Resolve sender avatars from account, threads table, and live avatar cache
+  // Resolve sender & reaction user names/avatars from account, threads, messages, and live cache
   const accRow = db
-    .prepare(`SELECT own_id, avatar_url FROM zalo_personal_accounts WHERE id = ? LIMIT 1`)
-    .get(params.accountId) as { own_id?: string; avatar_url?: string } | undefined;
+    .prepare(
+      `SELECT own_id, display_name, name, avatar_url FROM zalo_personal_accounts WHERE id = ? LIMIT 1`
+    )
+    .get(params.accountId) as
+    | { own_id?: string; display_name?: string; name?: string; avatar_url?: string }
+    | undefined;
+  const selfOwnId = String(accRow?.own_id || "").trim();
+  const selfName = String(accRow?.display_name || accRow?.name || "Bạn").trim();
   const selfAvatar = String(accRow?.avatar_url || "").trim();
 
-  const senderIds = Array.from(
-    new Set(
-      rows
-        .map((r) => String(r.sender_id || "").trim())
-        .filter((id) => Boolean(id) && id !== "0")
-    )
-  );
-  const lookupIds = Array.from(new Set([...senderIds, params.threadId]));
-  const avatarByThreadId = new Map<string, string>();
-  if (lookupIds.length > 0) {
-    const placeholders = lookupIds.map(() => "?").join(",");
-    const avRows = db
-      .prepare(
-        `SELECT thread_id, avatar_url FROM zalo_personal_threads
-         WHERE account_id = ? AND thread_id IN (${placeholders}) AND avatar_url != ''`
-      )
-      .all(params.accountId, ...lookupIds) as Array<{
-      thread_id: string;
-      avatar_url: string;
-    }>;
-    for (const ar of avRows) {
-      if (ar.avatar_url) avatarByThreadId.set(ar.thread_id, ar.avatar_url);
+  const parsedReactionsByRow = new Map<string, ZaloMessageReaction[]>();
+  const allUserIds = new Set<string>([params.threadId]);
+  for (const r of rows) {
+    const sid = String(r.sender_id || "").trim();
+    if (sid && sid !== "0") allUserIds.add(sid);
+    const rxList = parseReactionsJson(r.reactions_json);
+    parsedReactionsByRow.set(r.id, rxList);
+    for (const rx of rxList) {
+      const uid = String(rx.userId || "").trim();
+      if (uid && uid !== "0") allUserIds.add(uid);
     }
   }
 
-  const missingAvatarIds: string[] = [];
+  const lookupIds = Array.from(allUserIds);
+  const avatarByUserId = new Map<string, string>();
+  const nameByUserId = new Map<string, string>();
+  if (selfOwnId) {
+    if (selfAvatar) avatarByUserId.set(selfOwnId, selfAvatar);
+    if (selfName) nameByUserId.set(selfOwnId, selfName);
+  }
+
+  if (lookupIds.length > 0) {
+    const placeholders = lookupIds.map(() => "?").join(",");
+    const thrRows = db
+      .prepare(
+        `SELECT thread_id, alias_name, title, avatar_url FROM zalo_personal_threads
+         WHERE account_id = ? AND thread_id IN (${placeholders})`
+      )
+      .all(params.accountId, ...lookupIds) as Array<{
+      thread_id: string;
+      alias_name?: string;
+      title?: string;
+      avatar_url?: string;
+    }>;
+    for (const tr of thrRows) {
+      if (tr.avatar_url) avatarByUserId.set(tr.thread_id, tr.avatar_url);
+      const bestName = (tr.alias_name && tr.alias_name.trim()) || (tr.title && tr.title.trim()) || "";
+      if (bestName) nameByUserId.set(tr.thread_id, bestName);
+    }
+
+    // Fallback: look up sender_name from past messages for group members who aren't in friends list
+    const msgNameRows = db
+      .prepare(
+        `SELECT sender_id, MAX(sender_name) as sname FROM zalo_personal_messages
+         WHERE account_id = ? AND sender_id IN (${placeholders}) AND sender_name != '' AND sender_name NOT LIKE 'Zalo %'
+         GROUP BY sender_id`
+      )
+      .all(params.accountId, ...lookupIds) as Array<{
+      sender_id: string;
+      sname: string;
+    }>;
+    for (const mn of msgNameRows) {
+      if (mn.sender_id && mn.sname && !nameByUserId.has(mn.sender_id)) {
+        nameByUserId.set(mn.sender_id, mn.sname);
+      }
+    }
+  }
+
+  const missingProfileIds: string[] = [];
 
   const result = rows.reverse().map((r) => {
     let media: ZaloMediaInfo | null = null;
@@ -621,17 +669,42 @@ export function listZaloPersonalMessages(params: {
       senderAvatar =
         selfAvatar ||
         rt.userAvatarCache.get(r.sender_id) ||
-        avatarByThreadId.get(r.sender_id) ||
+        avatarByUserId.get(r.sender_id) ||
         "";
     } else {
       senderAvatar =
-        avatarByThreadId.get(r.sender_id) ||
+        avatarByUserId.get(r.sender_id) ||
         rt.userAvatarCache.get(r.sender_id) ||
-        (r.thread_type === 0 ? avatarByThreadId.get(r.thread_id) || "" : "");
+        (r.thread_type === 0 ? avatarByUserId.get(r.thread_id) || "" : "");
       if (!senderAvatar && r.sender_id && r.sender_id !== "0") {
-        missingAvatarIds.push(r.sender_id);
+        missingProfileIds.push(r.sender_id);
       }
     }
+
+    const enrichedReactions: ZaloMessageReaction[] = isRecalled
+      ? []
+      : (parsedReactionsByRow.get(r.id) || []).map((rx) => {
+          const uid = String(rx.userId || "").trim();
+          const resolvedName =
+            (rx.userName && rx.userName.trim()) ||
+            nameByUserId.get(uid) ||
+            rt.userNameCache.get(uid) ||
+            (uid === selfOwnId ? selfName : "");
+          const resolvedAvt =
+            rx.userAvatar ||
+            avatarByUserId.get(uid) ||
+            rt.userAvatarCache.get(uid) ||
+            "";
+          if ((!resolvedName || !resolvedAvt) && uid && uid !== "0" && uid !== selfOwnId) {
+            missingProfileIds.push(uid);
+          }
+          return {
+            ...rx,
+            userName: resolvedName || (uid ? `Người dùng ${uid.slice(-4)}` : "Thành viên"),
+            userAvatar: resolvedAvt || undefined,
+          };
+        });
+
     return {
       id: r.id,
       accountId: r.account_id,
@@ -646,17 +719,17 @@ export function listZaloPersonalMessages(params: {
       content: isRecalled ? "Tin nhắn đã được thu hồi" : r.content,
       msgType: r.msg_type,
       media: isRecalled ? null : media,
-      reactions: isRecalled ? [] : parseReactionsJson(r.reactions_json),
+      reactions: enrichedReactions,
       isRecalled,
       createdAt: r.created_at,
     };
   });
 
-  if (missingAvatarIds.length > 0) {
+  if (missingProfileIds.length > 0) {
     prefetchMissingZaloAvatars(
       params.accountId,
       params.threadId,
-      Array.from(new Set(missingAvatarIds))
+      Array.from(new Set(missingProfileIds))
     );
   }
 
@@ -1750,22 +1823,79 @@ export async function recallZaloMessage(params: {
     throw new Error("Tài khoản Zalo Cá Nhân hiện chưa kết nối Live.");
   }
 
-  const msgId = String(row.msg_id || "").trim();
-  const cliMsgId = String(row.cli_msg_id || row.msg_id || "").trim();
+  let msgId = String(row.msg_id || "").trim();
+  let cliMsgId = String(row.cli_msg_id || "").trim();
+
+  // If sent very recently, wait briefly for WebSocket self-echo to populate cli_msg_id
+  if (!msgId || !cliMsgId) {
+    await new Promise((r) => setTimeout(r, 700));
+    const refreshed = db
+      .prepare(`SELECT msg_id, cli_msg_id FROM zalo_personal_messages WHERE id = ?`)
+      .get(row.id) as { msg_id?: string; cli_msg_id?: string } | undefined;
+    if (refreshed?.msg_id) msgId = String(refreshed.msg_id).trim();
+    if (refreshed?.cli_msg_id) cliMsgId = String(refreshed.cli_msg_id).trim();
+  }
+
+  // If group message still lacks cli_msg_id, recover it directly from Zalo group history
+  if (msgId && !cliMsgId && row.thread_type === 1) {
+    try {
+      const hist = await live.api.getGroupChatHistory(row.thread_id, 50);
+      const list = Array.isArray(hist?.groupMsgs) ? hist.groupMsgs : [];
+      const found = list.find(
+        (gm) => String(gm?.data?.msgId || "") === msgId
+      );
+      const recoveredCli = String(found?.data?.cliMsgId || "").trim();
+      if (recoveredCli) {
+        cliMsgId = recoveredCli;
+        db.prepare(
+          `UPDATE zalo_personal_messages SET cli_msg_id = ? WHERE id = ?`
+        ).run(cliMsgId, row.id);
+      }
+    } catch {
+      // ignore history recovery failure
+    }
+  }
+
   if (!msgId) {
     throw new Error(
       "Tin nhắn này chưa đồng bộ xong mã Zalo — anh đợi 1–2 giây rồi bấm Thu hồi lại nhé."
     );
   }
+  if (!cliMsgId) {
+    throw new Error(
+      "Tin nhắn cũ này chưa có mã phiên gửi (cliMsgId) từ Zalo nên không thể thu hồi từ xa (chỉ thu hồi được tin mới gửi trong 24h)."
+    );
+  }
 
   const targetType = row.thread_type === 1 ? ThreadType.Group : ThreadType.User;
-  await live.api.undo({ msgId, cliMsgId }, row.thread_id, targetType);
+  try {
+    await live.api.undo({ msgId, cliMsgId }, row.thread_id, targetType);
+  } catch (firstErr) {
+    // Retry once with numeric IDs if Zalo expects integer msgId/cliMsgIdUndo
+    const nMsg = Number(msgId);
+    const nCli = Number(cliMsgId);
+    if (Number.isSafeInteger(nMsg) && Number.isSafeInteger(nCli)) {
+      await live.api.undo(
+        { msgId: nMsg, cliMsgId: nCli },
+        row.thread_id,
+        targetType
+      );
+    } else {
+      throw firstErr;
+    }
+  }
 
   db.prepare(
     `UPDATE zalo_personal_messages
      SET is_recalled = 1, content = 'Tin nhắn đã được thu hồi', media_json = '', reactions_json = '[]'
      WHERE id = ?`
   ).run(row.id);
+
+  emitZaloLiveEvent({
+    type: "undo",
+    accountId: params.accountId,
+    threadId: row.thread_id,
+  });
 
   return { ok: true };
 }
@@ -2678,7 +2808,7 @@ export async function sendLocalFileViaZaloPersonal(params: {
   ) as `${string}.${string}`;
   const dims = readImageDimensionsFromBuffer(buf, ext);
 
-  await handle.api.sendMessage(
+  const sentRes = await handle.api.sendMessage(
     {
       msg: (params.caption || "").trim(),
       attachments: [
@@ -2701,6 +2831,9 @@ export async function sendLocalFileViaZaloPersonal(params: {
   try {
     const db = getDb();
     const nowIso = new Date().toISOString();
+    const sentMsgId = String(
+      sentRes?.attachment?.[0]?.msgId || sentRes?.message?.msgId || ""
+    );
     const isImg = /\.(?:png|jpe?g|webp|gif)$/i.test(safeFileName);
     const captionClean = (params.caption || "").trim();
     const displayContent = isImg
@@ -2713,12 +2846,13 @@ export async function sendLocalFileViaZaloPersonal(params: {
     db.prepare(
       `INSERT INTO zalo_personal_messages
         (id, account_id, thread_id, thread_type, msg_id, sender_id, sender_name, is_self, content, msg_type, created_at)
-       VALUES (?, ?, ?, ?, '', ?, ?, 1, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
     ).run(
       `zpm-${crypto.randomBytes(6).toString("hex")}`,
       handle.accountId,
       targetThreadId,
       params.threadType === 1 ? 1 : 0,
+      sentMsgId,
       handle.ownId || "",
       handle.displayName || "Bạn",
       displayContent,

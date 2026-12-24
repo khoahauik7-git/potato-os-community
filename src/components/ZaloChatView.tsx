@@ -309,6 +309,8 @@ export default function ZaloChatView({
     fileName?: string;
   } | null>(null);
   const [openReactMsgId, setOpenReactMsgId] = useState<string | null>(null);
+  const [openReactDetailMsgId, setOpenReactDetailMsgId] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [busyMsgId, setBusyMsgId] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [emojiCategory, setEmojiCategory] = useState<string>("popular");
@@ -976,6 +978,10 @@ export default function ZaloChatView({
 
   async function handleRecallMessage(messageId: string) {
     if (!activeAccount || busyMsgId === messageId) return;
+    if (messageId.startsWith("temp-")) {
+      showToast("info", "Tin nhắn đang gửi lên Zalo — anh đợi 1 giây rồi bấm Thu hồi nhé!");
+      return;
+    }
     setOpenReactMsgId(null);
     setBusyMsgId(messageId);
     try {
@@ -1121,40 +1127,88 @@ export default function ZaloChatView({
     }
 
     if (media.kind === "image") {
+      const proxyThumbUrl = media.thumb
+        ? buildZaloMediaProxyUrl(media.thumb)
+        : "";
+      const imgFailed = Boolean(failedImages[media.url]);
+
       return (
         <div className="space-y-1.5">
-          <div className="relative group/media inline-block">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={proxyViewUrl}
-              alt={media.fileName || "Hình ảnh Zalo"}
-              onError={(e) => {
-                const img = e.currentTarget;
-                if (img.dataset.fallback !== "1") {
-                  img.dataset.fallback = "1";
-                  img.src = media.thumb || media.url;
-                }
-              }}
-              onClick={() =>
-                setZoomImage({
-                  src: proxyViewUrl,
-                  downloadUrl: proxyDownloadUrl,
-                  fileName: media.fileName,
-                })
-              }
-              className="max-w-[260px] sm:max-w-[320px] max-h-[300px] rounded-xl object-cover cursor-zoom-in border border-black/10 bg-black/5"
-            />
-            <a
-              href={proxyDownloadUrl}
-              download={media.fileName || "zalo-image.jpg"}
-              onClick={(e) => e.stopPropagation()}
-              className="absolute bottom-2 right-2 opacity-0 group-hover/media:opacity-100 transition inline-flex items-center gap-1 rounded-lg bg-black/70 hover:bg-black/85 text-white px-2 py-1 text-[11px] font-medium shadow-sm"
-              title="Tải ảnh về máy"
+          {imgFailed ? (
+            <div
+              className={`rounded-xl border px-3 py-2 text-xs space-y-1.5 ${
+                isSelf
+                  ? "bg-white/15 border-white/25 text-white"
+                  : "bg-[#FAF8F5] border-[#E7E2DA] text-stone-700"
+              }`}
             >
-              <Download className="w-3 h-3" />
-              <span>Tải</span>
-            </a>
-          </div>
+              <div className="flex items-center gap-1.5 font-medium">
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span>Không hiển thị được ảnh xem trước</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={media.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-semibold inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Mở ảnh gốc
+                </a>
+                <a
+                  href={proxyDownloadUrl}
+                  download={media.fileName || "zalo-image.jpg"}
+                  className="underline font-semibold inline-flex items-center gap-1"
+                >
+                  <Download className="w-3 h-3" />
+                  Tải về
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div className="relative group/media inline-block">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={proxyViewUrl}
+                alt={media.fileName || "Hình ảnh Zalo"}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  const step = Number(img.dataset.fallbackStep || "0");
+                  const candidates = [
+                    proxyThumbUrl,
+                    media.url,
+                    media.thumb || "",
+                  ].filter((u) => Boolean(u) && u !== img.src);
+                  if (step < candidates.length) {
+                    img.dataset.fallbackStep = String(step + 1);
+                    img.src = candidates[step];
+                  } else {
+                    setFailedImages((prev) => ({ ...prev, [media.url]: true }));
+                  }
+                }}
+                onClick={() =>
+                  setZoomImage({
+                    src: proxyViewUrl,
+                    downloadUrl: proxyDownloadUrl,
+                    fileName: media.fileName,
+                  })
+                }
+                className="max-w-[260px] sm:max-w-[320px] max-h-[300px] rounded-xl object-cover cursor-zoom-in border border-black/10 bg-black/5"
+              />
+              <a
+                href={proxyDownloadUrl}
+                download={media.fileName || "zalo-image.jpg"}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-2 right-2 opacity-0 group-hover/media:opacity-100 transition inline-flex items-center gap-1 rounded-lg bg-black/70 hover:bg-black/85 text-white px-2 py-1 text-[11px] font-medium shadow-sm"
+                title="Tải ảnh về máy"
+              >
+                <Download className="w-3 h-3" />
+                <span>Tải</span>
+              </a>
+            </div>
+          )}
           {media.caption?.trim() && (
             <div className="whitespace-pre-wrap break-words text-[13px]">
               {media.caption.trim()}
@@ -2057,23 +2111,23 @@ export default function ZaloChatView({
                               {formatShortTime(m.createdAt)}
                             </div>
 
-                            {/* Reaction Pills */}
+                            {/* Reaction Pills + Click to see WHO reacted */}
                             {groupedReacts.length > 0 && (
                               <div
                                 className={`absolute -bottom-3 ${
                                   m.isSelf ? "right-2" : "left-2"
-                                } flex items-center gap-1`}
+                                } flex items-center gap-1 z-10`}
                               >
                                 {groupedReacts.map((gr) => (
                                   <button
                                     key={gr.emoji}
                                     type="button"
-                                    onClick={() =>
-                                      void handleReactMessage(
-                                        m.id,
-                                        gr.reactedByMe ? "none" : gr.key
-                                      )
-                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenReactDetailMsgId((cur) =>
+                                        cur === m.id ? null : m.id
+                                      );
+                                    }}
                                     className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] border shadow-xs transition cursor-pointer ${
                                       gr.reactedByMe
                                         ? "bg-sky-50 border-sky-300 text-sky-900"
@@ -2081,10 +2135,8 @@ export default function ZaloChatView({
                                     }`}
                                     title={
                                       gr.names.length > 0
-                                        ? `${gr.names.join(", ")} (Bấm để ${
-                                            gr.reactedByMe ? "bỏ" : "thả cùng"
-                                          })`
-                                        : "Bấm để thả / bỏ biểu cảm"
+                                        ? `${gr.names.join(", ")} — Bấm để xem chi tiết`
+                                        : "Bấm để xem ai đã thả cảm xúc"
                                     }
                                   >
                                     <span>{gr.emoji}</span>
@@ -2095,6 +2147,93 @@ export default function ZaloChatView({
                                     )}
                                   </button>
                                 ))}
+
+                                {openReactDetailMsgId === m.id && (
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    className={`absolute bottom-full ${
+                                      m.isSelf ? "right-0" : "left-0"
+                                    } mb-2 z-40 w-60 rounded-2xl border border-[#DDD6CC] bg-white text-stone-900 shadow-xl overflow-hidden`}
+                                  >
+                                    <div className="flex items-center justify-between px-3 py-2 border-b border-[#EFECE6] bg-[#FAF8F5]">
+                                      <span className="text-[11px] font-bold text-stone-800">
+                                        Biểu cảm ({(m.reactions || []).length})
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setOpenReactDetailMsgId(null)}
+                                        className="text-stone-400 hover:text-stone-700 cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                    <div className="max-h-48 overflow-y-auto divide-y divide-[#F2EFE9]">
+                                      {(m.reactions || []).map((rx, rxIdx) => (
+                                        <div
+                                          key={`${rx.userId}-${rxIdx}`}
+                                          className="flex items-center justify-between gap-2 px-3 py-1.5"
+                                        >
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            {rx.userAvatar ? (
+                                              // eslint-disable-next-line @next/next/no-img-element
+                                              <img
+                                                src={rx.userAvatar}
+                                                alt={rx.userName || "Thành viên"}
+                                                className="w-6 h-6 rounded-full object-cover border border-black/10 shrink-0"
+                                              />
+                                            ) : (
+                                              <div
+                                                className={`w-6 h-6 rounded-full flex items-center justify-center text-[9px] font-bold text-white shrink-0 ${getAvatarBg(
+                                                  rx.userId || rx.userName || "U"
+                                                )}`}
+                                              >
+                                                {getInitials(rx.userName || "Z")}
+                                              </div>
+                                            )}
+                                            <span className="text-xs font-medium text-stone-800 truncate">
+                                              {rx.userName || `Zalo ${rx.userId.slice(-4)}`}
+                                            </span>
+                                          </div>
+                                          <span className="text-sm shrink-0">
+                                            {rx.emoji || "👍"}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                    <div className="px-2.5 py-1.5 border-t border-[#EFECE6] bg-[#FAF8F5] flex items-center justify-between gap-1">
+                                      <div className="flex items-center gap-0.5">
+                                        {QUICK_REACTIONS.map((qrx) => (
+                                          <button
+                                            key={qrx.key}
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenReactDetailMsgId(null);
+                                              void handleReactMessage(m.id, qrx.key);
+                                            }}
+                                            className="w-6 h-6 rounded-full hover:bg-stone-200/70 flex items-center justify-center text-xs cursor-pointer"
+                                            title={qrx.label}
+                                          >
+                                            {qrx.emoji}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      {(m.reactions || []).some(
+                                        (rx) => rx.userId === activeAccount?.ownId
+                                      ) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenReactDetailMsgId(null);
+                                            void handleReactMessage(m.id, "none");
+                                          }}
+                                          className="text-[10px] font-semibold text-red-600 hover:underline cursor-pointer"
+                                        >
+                                          Bỏ
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>

@@ -6,6 +6,9 @@ export const dynamic = "force-dynamic";
 const ALLOWED_HOST_SUFFIXES = [
   ".zdn.vn",
   ".zadn.vn",
+  ".dlfl.vn",
+  ".zcdn.vn",
+  ".zstatic.net",
   ".zaloapp.com",
   ".zalo.me",
   ".zalo.cloud",
@@ -95,11 +98,24 @@ export async function GET(req: Request) {
       upstreamHeaders["Range"] = range;
     }
 
-    const upstream = await fetch(targetUrl.toString(), {
+    let upstream = await fetch(targetUrl.toString(), {
       method: "GET",
       headers: upstreamHeaders,
       redirect: "follow",
     });
+
+    // Some Zalo CDN nodes reject Referer/Origin headers with 403 -> retry cleanly without them
+    if (upstream.status === 403 || upstream.status === 401) {
+      const retryHeaders: Record<string, string> = {
+        "User-Agent": upstreamHeaders["User-Agent"],
+      };
+      if (range) retryHeaders["Range"] = range;
+      upstream = await fetch(targetUrl.toString(), {
+        method: "GET",
+        headers: retryHeaders,
+        redirect: "follow",
+      });
+    }
 
     if (!upstream.ok && upstream.status !== 206) {
       return NextResponse.json(
