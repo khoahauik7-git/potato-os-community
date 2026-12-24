@@ -35,6 +35,7 @@ import {
   ThumbsUp,
   Image as ImageIcon,
   Heart,
+  Upload,
 } from "lucide-react";
 import type {
   ZaloMediaInfo,
@@ -113,6 +114,25 @@ function getInitials(name: string): string {
   const parts = (name || "Z").trim().split(/\s+/).filter(Boolean);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
+}
+
+const AVATAR_BG_PALETTE = [
+  "bg-[#0068FF]",
+  "bg-indigo-600",
+  "bg-emerald-600",
+  "bg-amber-600",
+  "bg-rose-600",
+  "bg-cyan-600",
+  "bg-violet-600",
+  "bg-teal-600",
+];
+
+function getAvatarBg(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_BG_PALETTE[hash % AVATAR_BG_PALETTE.length];
 }
 
 const QUICK_REACTIONS = [
@@ -292,14 +312,21 @@ export default function ZaloChatView({
   const [busyMsgId, setBusyMsgId] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [emojiCategory, setEmojiCategory] = useState<string>("popular");
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMsgCountRef = useRef<number>(0);
   const prevThreadRef = useRef<string>("");
+  const selectedThreadIdRef = useRef<string>("");
+  const dragCounterRef = useRef<number>(0);
   const autoLoadedGroupsRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    selectedThreadIdRef.current = selectedThreadId;
+  }, [selectedThreadId]);
 
   const showToast = useCallback(
     (type: "ok" | "err" | "info", text: string, ms = 4500) => {
@@ -489,22 +516,73 @@ export default function ZaloChatView({
     );
   }, [activeAccount, selectedThread, fetchMessages, handleLoadGroupHistory]);
 
-  // Real-time live polling while Zalo Chat tab is active
+  // Real-time SSE push stream (instant updates) + lightweight fallback polling
   useEffect(() => {
     if (!isActive || !activeAccount) return;
+    const accountId = activeAccount.id;
+
+    let msgRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let threadRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleMsgRefresh = (tid: string) => {
+      if (msgRefreshTimer) return;
+      msgRefreshTimer = setTimeout(() => {
+        msgRefreshTimer = null;
+        if (selectedThreadIdRef.current === tid) {
+          void fetchMessages(accountId, tid, true);
+        }
+      }, 120);
+    };
+
+    const scheduleThreadRefresh = () => {
+      if (threadRefreshTimer) return;
+      threadRefreshTimer = setTimeout(() => {
+        threadRefreshTimer = null;
+        void fetchThreads(true);
+      }, 300);
+    };
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/zalo-personal/stream");
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data) as {
+            type?: string;
+            accountId?: string;
+            threadId?: string;
+          };
+          if (!data || data.type === "ready") return;
+          if (data.accountId && data.accountId !== accountId) return;
+          if (data.threadId && data.threadId === selectedThreadIdRef.current) {
+            scheduleMsgRefresh(data.threadId);
+          }
+          scheduleThreadRefresh();
+        } catch {
+          // ignore malformed event
+        }
+      };
+    } catch {
+      // fallback to polling below
+    }
+
     const msgTimer = setInterval(() => {
-      if (selectedThreadId) {
-        void fetchMessages(activeAccount.id, selectedThreadId, true);
+      if (selectedThreadIdRef.current) {
+        void fetchMessages(accountId, selectedThreadIdRef.current, true);
       }
-    }, 2500);
+    }, 8000);
     const listTimer = setInterval(() => {
       void fetchThreads(true);
-    }, 6000);
+    }, 15000);
+
     return () => {
+      if (es) es.close();
+      if (msgRefreshTimer) clearTimeout(msgRefreshTimer);
+      if (threadRefreshTimer) clearTimeout(threadRefreshTimer);
       clearInterval(msgTimer);
       clearInterval(listTimer);
     };
-  }, [isActive, activeAccount, selectedThreadId, fetchMessages, fetchThreads]);
+  }, [isActive, activeAccount, fetchMessages, fetchThreads]);
 
   // Smooth auto-scroll on thread change or newly arrived messages
   useEffect(() => {
@@ -551,9 +629,58 @@ export default function ZaloChatView({
       }
       if (added.length > 0) {
         setPendingFiles((prev) => [...prev, ...added]);
+        showToast(
+          "ok",
+          `Đã đính kèm ${added.length} tệp — bấm Gửi (hoặc Enter) để gửi sang Zalo!`,
+          3000
+        );
+        textareaRef.current?.focus();
       }
     } finally {
       setUploadingFile(false);
+    }
+  }
+
+  function hasDraggedFiles(e: React.DragEvent): boolean {
+    const types = Array.from(e.dataTransfer?.types || []);
+    return types.includes("Files");
+  }
+
+  function handleDragEnter(e: React.DragEvent) {
+    if (!selectedThread || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDraggingFiles(true);
+  }
+
+  function handleDragOver(e: React.DragEvent) {
+    if (!selectedThread || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    if (!isDraggingFiles) setIsDraggingFiles(true);
+  }
+
+  function handleDragLeave(e: React.DragEvent) {
+    if (!selectedThread) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  }
+
+  function handleDropFiles(e: React.DragEvent) {
+    if (!selectedThread) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDraggingFiles(false);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      void handleUploadFiles(files);
     }
   }
 
@@ -566,6 +693,32 @@ export default function ZaloChatView({
     setSending(true);
     setComposerText("");
     setPendingFiles([]);
+
+    // Instant optimistic message for snappy UX when sending text
+    const tempId = `temp-${Date.now()}`;
+    if (filesToSend.length === 0 && text) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          accountId: activeAccount.id,
+          threadId: selectedThread.threadId,
+          threadType: selectedThread.threadType,
+          msgId: "",
+          cliMsgId: "",
+          senderId: activeAccount.ownId || "",
+          senderName: activeAccount.displayName || activeAccount.name || "Bạn",
+          senderAvatar: activeAccount.avatarUrl || "",
+          isSelf: true,
+          content: text,
+          msgType: "webchat",
+          media: null,
+          reactions: [],
+          isRecalled: false,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    }
     try {
       if (filesToSend.length > 0) {
         const res = await fetch(`/api/zalo-personal/${activeAccount.id}`, {
@@ -599,6 +752,7 @@ export default function ZaloChatView({
         });
         const data = (await res.json()) as { ok?: boolean; error?: string };
         if (!res.ok || !data.ok) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempId));
           setComposerText(text);
           showToast("err", data.error || "Không gửi được tin nhắn Zalo.");
           return;
@@ -607,6 +761,7 @@ export default function ZaloChatView({
       await fetchMessages(activeAccount.id, selectedThread.threadId, true);
       void fetchThreads(true);
     } catch {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
       setComposerText(text);
       setPendingFiles(filesToSend);
       showToast("err", "Lỗi kết nối khi gửi tin Zalo.");
@@ -1269,17 +1424,26 @@ export default function ZaloChatView({
               </span>
               {activeAccount && (
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold truncate max-w-[160px] ${
+                  className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2 py-0.5 text-[10px] font-semibold truncate max-w-[180px] ${
                     activeAccount.connectedLive
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-amber-100 text-amber-800"
                   }`}
                 >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      activeAccount.connectedLive ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
-                    }`}
-                  />
+                  {activeAccount.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={activeAccount.avatarUrl}
+                      alt={activeAccount.displayName || activeAccount.name}
+                      className="w-4 h-4 rounded-full object-cover shrink-0 border border-black/10"
+                    />
+                  ) : (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ml-1 ${
+                        activeAccount.connectedLive ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                      }`}
+                    />
+                  )}
                   <span className="truncate">{activeAccount.displayName || activeAccount.name}</span>
                 </span>
               )}
@@ -1545,8 +1709,24 @@ export default function ZaloChatView({
         </div>
         )}
 
-        {/* RIGHT COLUMN: Live Zalo Conversation Stream */}
-        <div className="flex-1 min-w-0 flex flex-col bg-[#FAF8F5] min-h-0">
+        {/* RIGHT COLUMN: Live Zalo Conversation Stream (supports Drag & Drop from Desktop) */}
+        <div
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDropFiles}
+          className="relative flex-1 min-w-0 flex flex-col bg-[#FAF8F5] min-h-0"
+        >
+          {isDraggingFiles && selectedThread && (
+            <div className="absolute inset-0 z-40 bg-[#0068FF]/15 backdrop-blur-[2px] border-2 border-dashed border-[#0068FF] rounded-xl m-2 flex flex-col items-center justify-center gap-2 pointer-events-none">
+              <div className="w-14 h-14 rounded-2xl bg-[#0068FF] text-white flex items-center justify-center shadow-lg">
+                <Upload className="w-7 h-7" />
+              </div>
+              <div className="text-sm font-bold text-[#0068FF] bg-white/95 px-4 py-1.5 rounded-full shadow-sm">
+                Thả ảnh, video hoặc tệp vào đây để gửi tới {getThreadDisplayName(selectedThread)}
+              </div>
+            </div>
+          )}
           {!selectedThread ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-stone-500 gap-3">
               <div className="w-16 h-16 rounded-2xl bg-sky-100 text-[#0068FF] flex items-center justify-center">
@@ -1716,13 +1896,27 @@ export default function ZaloChatView({
                 ) : (
                   messages.map((m, idx) => {
                     const prev = idx > 0 ? messages[idx - 1] : null;
+                    const next = idx < messages.length - 1 ? messages[idx + 1] : null;
                     const dayCur = formatDayLabel(m.createdAt);
                     const dayPrev = prev ? formatDayLabel(prev.createdAt) : "";
+                    const dayNext = next ? formatDayLabel(next.createdAt) : "";
                     const showDay = dayCur && dayCur !== dayPrev;
                     const showSenderName =
                       !m.isSelf &&
                       selectedThread.threadType === 1 &&
                       (!prev || prev.senderId !== m.senderId || showDay);
+
+                    // Show sender avatar on the last bubble of each consecutive run (Zalo PC/Web style)
+                    const isLastInSenderGroup =
+                      !next ||
+                      next.isSelf !== m.isSelf ||
+                      next.senderId !== m.senderId ||
+                      (dayNext && dayNext !== dayCur);
+
+                    const resolvedAvatar = m.isSelf
+                      ? m.senderAvatar || activeAccount?.avatarUrl || ""
+                      : m.senderAvatar ||
+                        (selectedThread.threadType === 0 ? selectedThread.avatarUrl || "" : "");
 
                     const isSticker = m.media?.kind === "sticker" && !m.isRecalled;
                     const groupedReacts = groupReactions(
@@ -1742,10 +1936,36 @@ export default function ZaloChatView({
                           </div>
                         )}
                         <div
-                          className={`group/msg flex items-end gap-1.5 ${
+                          className={`group/msg flex items-end gap-2 ${
                             m.isSelf ? "justify-end" : "justify-start"
                           } ${groupedReacts.length > 0 ? "mb-2.5" : ""}`}
                         >
+                          {/* Incoming Sender Avatar on LEFT */}
+                          {!m.isSelf && (
+                            <div className="w-7 shrink-0 flex items-end">
+                              {isLastInSenderGroup ? (
+                                resolvedAvatar ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={resolvedAvatar}
+                                    alt={m.senderName}
+                                    title={m.senderName}
+                                    className="w-7 h-7 rounded-full object-cover border border-black/10 shadow-2xs"
+                                  />
+                                ) : (
+                                  <div
+                                    title={m.senderName}
+                                    className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-2xs ${getAvatarBg(
+                                      m.senderId || m.senderName
+                                    )}`}
+                                  >
+                                    {getInitials(m.senderName)}
+                                  </div>
+                                )
+                              ) : null}
+                            </div>
+                          )}
+
                           {/* Hover Actions on LEFT side for self messages */}
                           {m.isSelf && !m.isRecalled && (
                             <div className="relative flex items-center gap-0.5 opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100 transition shrink-0 pb-1">
@@ -1938,6 +2158,34 @@ export default function ZaloChatView({
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
+                            </div>
+                          )}
+
+                          {/* Self Account Avatar on RIGHT */}
+                          {m.isSelf && (
+                            <div className="w-7 shrink-0 flex items-end">
+                              {isLastInSenderGroup ? (
+                                resolvedAvatar ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={resolvedAvatar}
+                                    alt={m.senderName}
+                                    title={m.senderName}
+                                    className="w-7 h-7 rounded-full object-cover border border-black/10 shadow-2xs"
+                                  />
+                                ) : (
+                                  <div
+                                    title={m.senderName}
+                                    className="w-7 h-7 rounded-full bg-[#0068FF] flex items-center justify-center text-[10px] font-bold text-white shadow-2xs"
+                                  >
+                                    {getInitials(
+                                      activeAccount?.displayName ||
+                                        m.senderName ||
+                                        "Tôi"
+                                    )}
+                                  </div>
+                                )
+                              ) : null}
                             </div>
                           )}
                         </div>
@@ -2150,7 +2398,7 @@ export default function ZaloChatView({
                     }}
                     placeholder={`Nhắn tin tới ${getThreadDisplayName(
                       selectedThread
-                    )}... (Enter gửi · Ctrl+V dán ảnh)`}
+                    )}... (Enter gửi · Kéo thả file / Ctrl+V dán ảnh)`}
                     className="flex-1 resize-none rounded-xl border border-[#DDD6CC] bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#0068FF] max-h-32"
                   />
 

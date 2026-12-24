@@ -83,6 +83,7 @@ export interface ZaloPersonalMessageRecord {
   cliMsgId: string;
   senderId: string;
   senderName: string;
+  senderAvatar: string;
   isSelf: boolean;
   content: string;
   msgType: string;
@@ -90,6 +91,13 @@ export interface ZaloPersonalMessageRecord {
   reactions: ZaloMessageReaction[];
   isRecalled: boolean;
   createdAt: string;
+}
+
+export interface ZaloLiveEvent {
+  type: "message" | "reaction" | "undo" | "thread" | "status";
+  accountId: string;
+  threadId?: string;
+  ts: number;
 }
 
 export interface ZaloQrSessionState {
@@ -160,6 +168,9 @@ interface ZaloPersonalRuntime {
   liveAccounts: Map<string, LiveAccountHandle>;
   connecting: Set<string>;
   qrSessions: Map<string, ZaloQrSessionState>;
+  eventListeners: Set<(ev: ZaloLiveEvent) => void>;
+  userAvatarCache: Map<string, string>;
+  avatarLookupTried: Set<string>;
   booted: boolean;
 }
 
@@ -177,10 +188,96 @@ function getRuntime(): ZaloPersonalRuntime {
       liveAccounts: new Map(),
       connecting: new Set(),
       qrSessions: new Map(),
+      eventListeners: new Set(),
+      userAvatarCache: new Map(),
+      avatarLookupTried: new Set(),
       booted: false,
     };
   }
-  return globalThis.__potatoZaloPersonalRuntime;
+  const rt = globalThis.__potatoZaloPersonalRuntime;
+  if (!rt.eventListeners) rt.eventListeners = new Set();
+  if (!rt.userAvatarCache) rt.userAvatarCache = new Map();
+  if (!rt.avatarLookupTried) rt.avatarLookupTried = new Set();
+  return rt;
+}
+
+export function subscribeZaloLiveEvents(
+  listener: (ev: ZaloLiveEvent) => void
+): () => void {
+  const rt = getRuntime();
+  rt.eventListeners.add(listener);
+  return () => {
+    rt.eventListeners.delete(listener);
+  };
+}
+
+function emitZaloLiveEvent(ev: Omit<ZaloLiveEvent, "ts">): void {
+  const rt = getRuntime();
+  if (!rt.eventListeners || rt.eventListeners.size === 0) return;
+  const payload: ZaloLiveEvent = { ...ev, ts: Date.now() };
+  for (const fn of rt.eventListeners) {
+    try {
+      fn(payload);
+    } catch {
+      // ignore subscriber error
+    }
+  }
+}
+
+function prefetchMissingZaloAvatars(
+  accountId: string,
+  threadId: string,
+  userIds: string[]
+): void {
+  const rt = getRuntime();
+  const live = rt.liveAccounts.get(accountId);
+  if (!live || !live.connected) return;
+
+  const toFetch = userIds.filter(
+    (uid) =>
+      uid &&
+      uid !== "0" &&
+      !rt.userAvatarCache.has(uid) &&
+      !rt.avatarLookupTried.has(uid)
+  );
+  if (toFetch.length === 0) return;
+
+  const batch = toFetch.slice(0, 30);
+  for (const uid of batch) rt.avatarLookupTried.add(uid);
+
+  void live.api
+    .getUserInfo(batch)
+    .then((info) => {
+      const changed = (info?.changed_profiles || {}) as Record<
+        string,
+        { avatar?: string; zaloName?: string; displayName?: string }
+      >;
+      let updated = 0;
+      const db = getDb();
+      for (const [k, v] of Object.entries(changed)) {
+        const cleanId = k.split("_")[0];
+        const avt = String(v?.avatar || "").trim();
+        if (cleanId && avt) {
+          rt.userAvatarCache.set(cleanId, avt);
+          updated++;
+          try {
+            db.prepare(
+              `UPDATE zalo_personal_threads
+               SET avatar_url = ?
+               WHERE account_id = ? AND thread_id = ? AND (avatar_url = '' OR avatar_url IS NULL)`
+            ).run(avt, accountId, cleanId);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (updated > 0) {
+        emitZaloLiveEvent({ type: "message", accountId, threadId });
+      }
+    })
+    .catch(() => {
+      // ignore lookup errors
+    });
 }
 
 function getOwnerUser(): UserRecord {
@@ -442,6 +539,7 @@ export function listZaloPersonalMessages(params: {
   limit?: number;
 }): ZaloPersonalMessageRecord[] {
   const db = getDb();
+  const rt = getRuntime();
   const lim = Math.min(200, Math.max(1, params.limit ?? 60));
   const rows = db
     .prepare(
@@ -468,7 +566,40 @@ export function listZaloPersonalMessages(params: {
     created_at: string;
   }>;
 
-  return rows.reverse().map((r) => {
+  // Resolve sender avatars from account, threads table, and live avatar cache
+  const accRow = db
+    .prepare(`SELECT own_id, avatar_url FROM zalo_personal_accounts WHERE id = ? LIMIT 1`)
+    .get(params.accountId) as { own_id?: string; avatar_url?: string } | undefined;
+  const selfAvatar = String(accRow?.avatar_url || "").trim();
+
+  const senderIds = Array.from(
+    new Set(
+      rows
+        .map((r) => String(r.sender_id || "").trim())
+        .filter((id) => Boolean(id) && id !== "0")
+    )
+  );
+  const lookupIds = Array.from(new Set([...senderIds, params.threadId]));
+  const avatarByThreadId = new Map<string, string>();
+  if (lookupIds.length > 0) {
+    const placeholders = lookupIds.map(() => "?").join(",");
+    const avRows = db
+      .prepare(
+        `SELECT thread_id, avatar_url FROM zalo_personal_threads
+         WHERE account_id = ? AND thread_id IN (${placeholders}) AND avatar_url != ''`
+      )
+      .all(params.accountId, ...lookupIds) as Array<{
+      thread_id: string;
+      avatar_url: string;
+    }>;
+    for (const ar of avRows) {
+      if (ar.avatar_url) avatarByThreadId.set(ar.thread_id, ar.avatar_url);
+    }
+  }
+
+  const missingAvatarIds: string[] = [];
+
+  const result = rows.reverse().map((r) => {
     let media: ZaloMediaInfo | null = null;
     if (r.media_json) {
       try {
@@ -484,16 +615,34 @@ export function listZaloPersonalMessages(params: {
     if (!media && !isRecalled) {
       media = inferMediaFromLegacyContent(r.content, r.msg_type);
     }
+    const isSelf = r.is_self === 1;
+    let senderAvatar = "";
+    if (isSelf) {
+      senderAvatar =
+        selfAvatar ||
+        rt.userAvatarCache.get(r.sender_id) ||
+        avatarByThreadId.get(r.sender_id) ||
+        "";
+    } else {
+      senderAvatar =
+        avatarByThreadId.get(r.sender_id) ||
+        rt.userAvatarCache.get(r.sender_id) ||
+        (r.thread_type === 0 ? avatarByThreadId.get(r.thread_id) || "" : "");
+      if (!senderAvatar && r.sender_id && r.sender_id !== "0") {
+        missingAvatarIds.push(r.sender_id);
+      }
+    }
     return {
       id: r.id,
       accountId: r.account_id,
       threadId: r.thread_id,
-      threadType: r.thread_type === 1 ? 1 : 0,
+      threadType: (r.thread_type === 1 ? 1 : 0) as 0 | 1,
       msgId: r.msg_id,
       cliMsgId: r.cli_msg_id || "",
       senderId: r.sender_id,
       senderName: r.sender_name,
-      isSelf: r.is_self === 1,
+      senderAvatar,
+      isSelf,
       content: isRecalled ? "Tin nhắn đã được thu hồi" : r.content,
       msgType: r.msg_type,
       media: isRecalled ? null : media,
@@ -502,6 +651,16 @@ export function listZaloPersonalMessages(params: {
       createdAt: r.created_at,
     };
   });
+
+  if (missingAvatarIds.length > 0) {
+    prefetchMissingZaloAvatars(
+      params.accountId,
+      params.threadId,
+      Array.from(new Set(missingAvatarIds))
+    );
+  }
+
+  return result;
 }
 
 export function setAllZaloPersonalThreadsMonitored(
@@ -1172,6 +1331,12 @@ async function processZaloPersonalIncoming(
     `UPDATE zalo_personal_accounts SET total_messages = total_messages + 1, updated_at = ? WHERE id = ?`
   ).run(new Date().toISOString(), handle.accountId);
 
+  emitZaloLiveEvent({
+    type: "message",
+    accountId: handle.accountId,
+    threadId,
+  });
+
   // Prune beyond latest 600 messages for monitored threads, or 250 for regular chat threads
   const keepLimit = threadRow.monitored === 1 ? 600 : 250;
   db.prepare(
@@ -1445,6 +1610,11 @@ function applyIncomingZaloReaction(accountId: string, r: Reaction): void {
     db.prepare(
       `UPDATE zalo_personal_messages SET reactions_json = ? WHERE id = ?`
     ).run(JSON.stringify(list), row.id);
+    emitZaloLiveEvent({
+      type: "reaction",
+      accountId,
+      threadId: r.threadId,
+    });
   }
 }
 
@@ -1461,6 +1631,11 @@ function applyIncomingZaloUndo(accountId: string, u: Undo): void {
        (msg_id != '' AND msg_id = ?) OR (cli_msg_id != '' AND cli_msg_id = ?)
      )`
   ).run(accountId, gMsgId, cMsgId);
+  emitZaloLiveEvent({
+    type: "undo",
+    accountId,
+    threadId: u.threadId,
+  });
 }
 
 export async function reactToZaloMessage(params: {
@@ -2155,6 +2330,11 @@ export async function sendManualZaloPersonalMessage(params: {
         isSelf: true,
         msgIso: nowIso,
       });
+      emitZaloLiveEvent({
+        type: "message",
+        accountId: params.accountId,
+        threadId: params.threadId,
+      });
     } catch {
       // non-fatal local echo persistence
     }
@@ -2556,6 +2736,11 @@ export async function sendLocalFileViaZaloPersonal(params: {
       preview: `${handle.displayName || "Bạn"}: ${displayContent}`,
       isSelf: true,
       msgIso: nowIso,
+    });
+    emitZaloLiveEvent({
+      type: "message",
+      accountId: handle.accountId,
+      threadId: targetThreadId,
     });
   } catch {
     // non-fatal
