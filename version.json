@@ -1,9 +1,9 @@
 {
   "name": "Potato OS",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "channel": "public",
   "branch": "main",
   "repoUrl": "https://github.com/khoahauik7-git/potato-os-community.git",
   "releasedAt": "2026-12-24",
-  "releaseNotes": "v1.1.6: Sửa lỗi thẻ Cập nhật hiển thị nhầm v1.0.0 khi đang kiểm tra hoặc vừa chạy update.bat (tự xóa cache phiên bản khi version.json thay đổi & thêm force-dynamic cho API cập nhật)."
+  "releaseNotes": "v1.1.7: Sửa lỗi gọi Codex CLI khi đang mở App Codex Desktop/VS Code (thêm cờ --ephemeral tránh khóa file memories_1.sqlite, tự tương thích nhiều phiên bản Codex CLI và lọc bỏ dòng cảnh báo thừa để báo đúng nguyên nhân nếu hết hạn đăng nhập/quota)."
 }

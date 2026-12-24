@@ -644,36 +644,88 @@ async function callCodexCli(
       ? modelOverride
       : getSetting("codex_cli_model").trim();
 
-  const args = [
-    "exec",
-    "-",
-    "-s",
-    "read-only",
-    "--skip-git-repo-check",
-    "--ignore-user-config",
-    "--color",
-    "never",
-    "-o",
-    tmpOut,
-  ];
-  for (const imgPath of imagePaths.slice(0, 4)) {
-    if (fs.existsSync(imgPath)) {
-      args.push("-i", imgPath);
+  const buildArgs = (opts: {
+    includeEphemeral: boolean;
+    includeIgnoreUserConfig: boolean;
+    useEffortFlag: boolean;
+  }): string[] => {
+    const a = [
+      "exec",
+      "-",
+      "-s",
+      "read-only",
+      "--skip-git-repo-check",
+      "--color",
+      "never",
+      "-o",
+      tmpOut,
+    ];
+    if (opts.includeEphemeral) a.push("--ephemeral");
+    if (opts.includeIgnoreUserConfig) a.push("--ignore-user-config");
+    for (const imgPath of imagePaths.slice(0, 4)) {
+      if (fs.existsSync(imgPath)) {
+        a.push("-i", imgPath);
+      }
     }
-  }
-  if (customModel) {
-    args.push("-m", customModel);
-  }
-  const effort = (reasoningEffort || "").trim().toLowerCase();
-  if (
-    effort &&
-    ["low", "medium", "high", "xhigh", "max", "ultra"].includes(effort)
-  ) {
-    args.push("-c", `model_reasoning_effort="${effort}"`);
-  }
+    if (customModel) {
+      a.push("-m", customModel);
+    }
+    const effort = (reasoningEffort || "").trim().toLowerCase();
+    if (
+      effort &&
+      ["low", "medium", "high", "xhigh", "max", "ultra"].includes(effort)
+    ) {
+      if (opts.useEffortFlag) {
+        a.push("--effort", effort);
+      } else {
+        a.push("-c", `model_reasoning_effort="${effort}"`);
+      }
+    }
+    return a;
+  };
+
+  const extractRealCodexError = (stderr: string, stdout: string): string => {
+    const raw = (stderr || stdout || "").trim();
+    if (!raw) return "Không có chi tiết lỗi từ Codex.";
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const meaningful = lines.filter(
+      (l) =>
+        !/^Warning:\s*-c\/--config/i.test(l) &&
+        !/\bWARN\s+codex_state::/i.test(l) &&
+        !/failed to open memories db/i.test(l)
+    );
+    const picked = (meaningful.length > 0 ? meaningful : lines).slice(-5).join(" | ");
+    if (/401|unauthorized|not logged in|login required|authentication/i.test(picked)) {
+      return "Phiên đăng nhập ChatGPT/Codex đã hết hạn hoặc chưa đăng nhập CLI. Mở PowerShell chạy `codex login` rồi thử lại nhé.";
+    }
+    if (/usage limit|rate limit|quota|429/i.test(picked)) {
+      return `Tài khoản ChatGPT/Codex đang chạm giới hạn gói cước: ${picked.slice(0, 260)}`;
+    }
+    return picked.slice(-360);
+  };
 
   try {
-    const res = await runSubprocessWithStdin(bin, args, fullPrompt);
+    let opts = {
+      includeEphemeral: true,
+      includeIgnoreUserConfig: true,
+      useEffortFlag: false,
+    };
+    let res = await runSubprocessWithStdin(bin, buildArgs(opts), fullPrompt);
+
+    // Compatibility retry if user's Codex version doesn't support a flag
+    if (res.code !== 0 && /unexpected argument/i.test(res.stderr || "")) {
+      const errLow = (res.stderr || "").toLowerCase();
+      opts = {
+        includeEphemeral: !errLow.includes("--ephemeral"),
+        includeIgnoreUserConfig: !errLow.includes("--ignore-user-config"),
+        useEffortFlag: false,
+      };
+      res = await runSubprocessWithStdin(bin, buildArgs(opts), fullPrompt);
+    }
+
     let reply = "";
     if (fs.existsSync(tmpOut)) {
       reply = fs.readFileSync(tmpOut, "utf8").trim();
@@ -683,7 +735,7 @@ async function callCodexCli(
     }
     if (res.code !== 0 && !reply) {
       throw new Error(
-        `Codex CLI lỗi (${res.code}): ${(res.stderr || res.stdout).slice(0, 300)}`
+        `Codex CLI lỗi (${res.code}): ${extractRealCodexError(res.stderr, res.stdout)}`
       );
     }
     return reply || "Codex CLI không trả về nội dung.";
