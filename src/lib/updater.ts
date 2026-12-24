@@ -99,8 +99,20 @@ export function readLocalVersionManifest(): VersionManifest {
   };
   try {
     if (fs.existsSync(VERSION_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(VERSION_FILE, "utf8")) as Partial<VersionManifest>;
+      const raw = fs.readFileSync(VERSION_FILE, "utf8").replace(/^\uFEFF/, "");
+      const parsed = JSON.parse(raw) as Partial<VersionManifest>;
       return { ...fallback, ...parsed };
+    }
+  } catch {
+    // fallback to package.json below
+  }
+  try {
+    const pkgPath = path.join(APP_ROOT, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(
+        fs.readFileSync(pkgPath, "utf8").replace(/^\uFEFF/, "")
+      ) as { version?: string };
+      if (pkg.version) return { ...fallback, version: pkg.version };
     }
   } catch {
     // ignore
@@ -207,15 +219,16 @@ export function getUpdateJobStatus(): UpdateJobStatus {
 
 export async function checkForUpdates(forceFetch = false): Promise<UpdateCheckResult> {
   const g = getUpdaterGlobal();
+  const manifest = readLocalVersionManifest();
   if (
     !forceFetch &&
     g.lastCheck &&
-    Date.now() - Date.parse(g.lastCheck.checkedAt) < 5 * 60 * 1000
+    g.lastCheck.currentVersion === manifest.version &&
+    Date.now() - Date.parse(g.lastCheck.checkedAt) < 2 * 60 * 1000
   ) {
     return g.lastCheck;
   }
 
-  const manifest = readLocalVersionManifest();
   const checkedAt = new Date().toISOString();
   const hasGitDir = fs.existsSync(path.join(APP_ROOT, ".git"));
 

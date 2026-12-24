@@ -154,7 +154,16 @@ export default function SystemUpdaterCard({
             <span>Cập nhật Potato OS (Tự động 1 chạm)</span>
           </div>
           <h3 className="text-base font-semibold text-stone-900">
-            Phiên bản hiện tại: v{check?.currentVersion || "1.0.0"}{" "}
+            Phiên bản hiện tại:{" "}
+            {check?.currentVersion ? (
+              `v${check.currentVersion}`
+            ) : checking ? (
+              <span className="text-stone-500 font-normal text-sm">
+                đang kiểm tra...
+              </span>
+            ) : (
+              "chưa xác định"
+            )}{" "}
             {check?.currentCommit && (
               <span className="text-xs font-mono font-normal text-stone-500">
                 ({check.currentCommit} · {check.branch})

@@ -1,9 +1,9 @@
 {
   "name": "Potato OS",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "channel": "public",
   "branch": "main",
   "repoUrl": "https://github.com/khoahauik7-git/potato-os-community.git",
   "releasedAt": "2026-12-24",
-  "releaseNotes": "v1.1.5: Tự động nhận diện Codex từ App Codex Desktop, extension VS Code/Cursor/Antigravity/Windsurf và pnpm/volta/bun/cargo/scoop; hiện hướng dẫn cài 1 lệnh nếu máy mới chỉ đăng nhập Codex mà chưa có CLI."
+  "releaseNotes": "v1.1.6: Sửa lỗi thẻ Cập nhật hiển thị nhầm v1.0.0 khi đang kiểm tra hoặc vừa chạy update.bat (tự xóa cache phiên bản khi version.json thay đổi & thêm force-dynamic cho API cập nhật)."
 }

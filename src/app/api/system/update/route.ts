@@ -6,6 +6,8 @@ import {
   startSelfUpdate,
 } from "@/lib/updater";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: Request) {
   const user = await getCurrentUser();
   if (!user) {
